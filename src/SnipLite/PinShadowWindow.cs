@@ -38,13 +38,14 @@ internal sealed class PinShadowWindow : Form
         finally { bitmap.UnlockBits(data); }
         return bitmap;
     }
+    internal static int MarginAtScale(float scale) => Math.Max(8, (int)Math.Round(16 * scale));
+
     public void UpdateShadow(Rectangle imageBounds, Color color, float scale)
     {
-        var margin = Math.Max(8, (int)Math.Round(16 * scale));
+        var margin = MarginAtScale(scale);
+        // Keep the same image origin when the shadow moves to or from a screen edge.
         var bounds = Rectangle.Inflate(imageBounds, margin, margin);
-        bounds.Intersect(SystemInformation.VirtualScreen);
-        if (bounds.Width <= 0 || bounds.Height <= 0) { Hide(); return; }
-        var local = imageBounds; local.Offset(-bounds.X, -bounds.Y);
+        var local = new Rectangle(margin, margin, imageBounds.Width, imageBounds.Height);
         using var bitmap = RenderShadow(bounds.Size, local, color, scale);
         var screen = GetDC(IntPtr.Zero); var dc = CreateCompatibleDC(screen); var handle = bitmap.GetHbitmap(Color.FromArgb(0));
         var previous = SelectObject(dc, handle);

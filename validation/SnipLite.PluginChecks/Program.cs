@@ -25,6 +25,12 @@ internal static class Program
         if (args.Contains("--demo")) { Application.Run(new ScrollDemo()); return 0; }
         try
         {
+            if (args.Contains("--pin-desktop"))
+            {
+                PinDesktopChecks();
+                Console.WriteLine($"PASS: {_checks} pin desktop checks.");
+                return 0;
+            }
             if (args.Contains("--alignment-diagnostics"))
             {
                 Algorithms();
@@ -54,10 +60,61 @@ internal static class Program
             PreviewForeground();
             TextCaret();
             PreferencesIntegration();
+            PinDesktopChecks();
             Console.WriteLine($"PASS: {_checks} plugin and scrolling-capture checks."); return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
+
+    private static void PinDesktopChecks()
+    {
+        const System.Reflection.BindingFlags instancePrivate =
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var settings = new AppSettings { PinShadow = false, ActivateNewPin = false };
+        var primary = Screen.PrimaryScreen!;
+        var area = primary.WorkingArea;
+        var screenBounds = primary.Bounds;
+        var center = new Point(area.Left + area.Width / 2, area.Top + area.Height / 2);
+
+        using (var pin = new PinForm(new Bitmap(80, 72), center, settings: settings))
+        {
+            var style = GetPinWindowStyle(pin.Handle, -20).ToInt64();
+            Check((style & 0x80) != 0 && (style & 0x40000) == 0, "pin HWND is excluded from the Windows task switcher");
+            Check((style & 0x08000000) == 0, "pin can still activate for keyboard commands");
+
+            var pinType = typeof(PinForm);
+            pinType.GetField("_grab", instancePrivate)!.SetValue(pin, pin.Location);
+            var move = pinType.GetMethod("MovePin", instancePrivate)!;
+            move.Invoke(pin, [new Point(screenBounds.Right - 1, screenBounds.Bottom - 1)]);
+            Check(pin.Right > screenBounds.Right && pin.Bottom > screenBounds.Bottom,
+                $"pin can be dragged past the bottom-right screen edge: {pin.Bounds}");
+            Check(Rectangle.Intersect(pin.Bounds, screenBounds).Size == new Size(32, 32),
+                "dragging into the bottom-right corner keeps a 32-pixel grip on each axis");
+            move.Invoke(pin, [center]);
+            Check(screenBounds.Contains(pin.Bounds), "the pin can be dragged back onto the screen");
+
+            pinType.GetField("_grab", instancePrivate)!.SetValue(pin, new Point(pin.Right - 1, pin.Bottom - 1));
+            move.Invoke(pin, [screenBounds.Location]);
+            Check(pin.Left < screenBounds.Left && pin.Top < screenBounds.Top &&
+                Rectangle.Intersect(pin.Bounds, screenBounds).Size == new Size(32, 32),
+                "the top-left corner also allows partial off-screen placement");
+        }
+
+        foreach (var screen in Screen.AllScreens)
+        {
+            var workArea = screen.WorkingArea;
+            var edge = new Point(workArea.Right - 1, workArea.Bottom - 1);
+            using var pin = new PinForm(new Bitmap(workArea.Width + 80, 192), edge, settings: settings);
+            _ = pin.Handle;
+            Check(workArea.Contains(pin.Bounds), $"oversized pin is fully visible on {screen.DeviceName}: {pin.Bounds}");
+            Check(pin.Image.Width == workArea.Width + 80, "fitting keeps the original bitmap");
+            Check(Math.Abs(pin.Height - (double)pin.Width * pin.Image.Height / pin.Image.Width) <= 1,
+                "fitting preserves the image aspect ratio");
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetPinWindowStyle(nint window, int index);
 
     private static void TextCaret()
     {

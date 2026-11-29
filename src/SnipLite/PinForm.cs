@@ -30,8 +30,12 @@ internal sealed class PinForm : Form
     private float _scale = 1;
     private const float MinZoom = .1f;
     private const float MaxZoom = 5f;
+    private const int MinimumVisiblePixels = 32;
     private readonly System.Windows.Forms.Timer _zoomBadgeTimer = new() { Interval = 1000 };
-    private float MaxScale => Math.Min(MaxZoom, _settings.PinMaxSize / (float)Math.Max(_image.Width, _image.Height));
+    private Screen CurrentScreen => Screen.FromRectangle(new Rectangle(_location, _windowSize));
+    private float MaxScale(Rectangle area) => Math.Min(
+        Math.Min(MaxZoom, _settings.PinMaxSize / (float)Math.Max(_image.Width, _image.Height)),
+        Math.Min(area.Width / (float)_image.Width, area.Height / (float)_image.Height));
     private double _opacity;
     private bool _dragging;
     private Point _grab;
@@ -46,6 +50,7 @@ internal sealed class PinForm : Form
     private PinShadowWindow? _shadow;
     private Size _shadowSize;
     private int _shadowColor;
+    private int _shadowDpi;
     public Bitmap Image => _image;
     public static bool AnyVisible => Open.Any(form => form.Visible);
     public static int OpenCount => Open.Count;
@@ -58,9 +63,10 @@ internal sealed class PinForm : Form
         TopMost = true; DoubleBuffered = true; BackColor = Color.Black; KeyPreview = true; Text = UiText.T("SnipLite 贴图");
         Font = _interfaceFont = _settings.CreateInterfaceFont(); _opacity = Math.Clamp(opacityPercent, 10, 100) / 100d; Opacity = _opacity;
         var anchor = screenPoint ?? Win32.CursorPosition();
-        _scale = Math.Min(1, _settings.PinMaxSize / (float)Math.Max(image.Width, image.Height));
-        _windowSize = new Size(Math.Max(1, (int)(image.Width * _scale)), Math.Max(1, (int)(image.Height * _scale)));
-        _location = new Point(anchor.X - _windowSize.Width / 2, anchor.Y - _windowSize.Height / 2); ClampIntoVirtualScreen();
+        var area = Screen.FromPoint(anchor).WorkingArea;
+        FitSize(area);
+        _location = new Point(anchor.X - _windowSize.Width / 2, anchor.Y - _windowSize.Height / 2);
+        _location = ClampLocation(_location, area);
         ContextMenuStrip = BuildMenu(); Open.Add(this);
         _flashTimer.Tick += (_, _) =>
         {
@@ -72,11 +78,27 @@ internal sealed class PinForm : Form
         VisibleChanged += (_, _) =>
         {
             if (!Visible) { _shadow?.Hide(); return; }
+            if (IsHandleCreated) ApplyLayout();
             RecordHistory();
-            if (IsHandleCreated) UpdateShadow();
         };
     }
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            const int toolWindow = 0x00000080, appWindow = 0x00040000;
+            var parameters = base.CreateParams;
+            parameters.ExStyle = (parameters.ExStyle & ~appWindow) | toolWindow;
+            return parameters;
+        }
+    }
     protected override bool ShowWithoutActivation => !_settings.ActivateNewPin;
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        // The image and its window are sized in physical pixels, including across monitors.
+        e.Cancel = true;
+        base.OnDpiChanged(e);
+    }
     public static void ApplySettingsToAll()
     {
         foreach (var pin in Open.ToArray())
@@ -158,7 +180,9 @@ internal sealed class PinForm : Form
 
     internal void ShowBesideExisting()
     {
-        var area = Screen.FromRectangle(new Rectangle(_location, _windowSize)).WorkingArea;
+        var area = CurrentScreen.WorkingArea;
+        FitSize(area);
+        _location = ClampLocation(_location, area);
         var step = Math.Max(20, (int)Math.Round(24 * DeviceDpi / 96f));
         var occupied = Open.Where(pin => pin != this && pin.Visible)
             .Select(pin => pin._location).ToHashSet();
@@ -167,9 +191,7 @@ internal sealed class PinForm : Form
              Math.Abs(point.Y - _location.Y) < step / 2) && i <= occupied.Count * 2; i++)
         {
             var offset = ((i + 1) / 2) * step * (i % 2 == 0 ? -1 : 1);
-            _location = new Point(
-                Math.Clamp(origin.X + offset, area.Left, Math.Max(area.Left, area.Right - _windowSize.Width)),
-                Math.Clamp(origin.Y + offset, area.Top, Math.Max(area.Top, area.Bottom - _windowSize.Height)));
+            _location = ClampLocation(new Point(origin.X + offset, origin.Y + offset), area);
         }
         Show();
     }
@@ -178,7 +200,7 @@ internal sealed class PinForm : Form
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyLayout(); }
     protected override void OnShown(EventArgs e)
     {
-        base.OnShown(e); ApplyLayout();
+        base.OnShown(e);
         if (_settings.ActivateNewPin) Win32.SetForegroundWindow(Handle);
         if (_settings.FlashNewPin) Flash();
         _ = RecognizeText(copyAll: false);
@@ -208,11 +230,27 @@ internal sealed class PinForm : Form
         _image.Dispose();
     }
     private void Flash() { _flashTicks = 6; _flashTimer.Start(); Invalidate(); }
-    private void ApplyLayout()
+    private void FitSize(Rectangle area)
     {
-        _scale = Math.Min(_scale, MaxScale);
+        _scale = Math.Min(_scale, MaxScale(area));
         _windowSize = new Size(Math.Max(1, (int)Math.Round(_image.Width * _scale)), Math.Max(1, (int)Math.Round(_image.Height * _scale)));
-        ClampIntoVirtualScreen();
+    }
+
+    private Point ClampLocation(Point location, Rectangle area) => new(
+        Math.Clamp(location.X, area.Left, area.Right - _windowSize.Width),
+        Math.Clamp(location.Y, area.Top, area.Bottom - _windowSize.Height));
+
+    private void ApplyLayout() => ApplyLayout(CurrentScreen);
+
+    private void ApplyLayout(Screen screen)
+    {
+        FitSize(screen.WorkingArea);
+        var bounds = screen.Bounds;
+        var visibleWidth = Math.Min(MinimumVisiblePixels, _windowSize.Width);
+        var visibleHeight = Math.Min(MinimumVisiblePixels, _windowSize.Height);
+        _location = new Point(
+            Math.Clamp(_location.X, bounds.Left - _windowSize.Width + visibleWidth, bounds.Right - visibleWidth),
+            Math.Clamp(_location.Y, bounds.Top - _windowSize.Height + visibleHeight, bounds.Bottom - visibleHeight));
         Win32.SetWindowPos(Handle, Win32.HWND_TOPMOST, _location.X, _location.Y, _windowSize.Width, _windowSize.Height, Win32.SWP_NOACTIVATE);
         UpdateShadow(); Invalidate();
     }
@@ -221,19 +259,14 @@ internal sealed class PinForm : Form
         if (!_settings.PinShadow || !Visible) { _shadow?.Hide(); return; }
         _shadow ??= new PinShadowWindow();
         if (!_shadow.Visible) _shadow.Show(this);
-        var margin = (int)(16 * DeviceDpi / 96f);
-        if (_shadowSize != _windowSize || _shadowColor != _settings.PinShadowColor || _dragging == false)
+        var scale = DeviceDpi / 96f;
+        var margin = PinShadowWindow.MarginAtScale(scale);
+        if (_shadowSize != _windowSize || _shadowColor != _settings.PinShadowColor || _shadowDpi != DeviceDpi || !_dragging)
         {
-            _shadow.UpdateShadow(new Rectangle(_location, _windowSize), Color.FromArgb(_settings.PinShadowColor), DeviceDpi / 96f);
-            _shadowSize = _windowSize; _shadowColor = _settings.PinShadowColor;
+            _shadow.UpdateShadow(new Rectangle(_location, _windowSize), Color.FromArgb(_settings.PinShadowColor), scale);
+            _shadowSize = _windowSize; _shadowColor = _settings.PinShadowColor; _shadowDpi = DeviceDpi;
         }
         else Win32.SetWindowPos(_shadow.Handle, Win32.HWND_TOPMOST, _location.X - margin, _location.Y - margin, 0, 0, Win32.SWP_NOSIZE | Win32.SWP_NOACTIVATE);
-    }
-    private void ClampIntoVirtualScreen()
-    {
-        var screen = SystemInformation.VirtualScreen;
-        _location.X = Math.Clamp(_location.X, screen.Left, Math.Max(screen.Left, screen.Right - _windowSize.Width));
-        _location.Y = Math.Clamp(_location.Y, screen.Top, Math.Max(screen.Top, screen.Bottom - _windowSize.Height));
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -308,8 +341,16 @@ internal sealed class PinForm : Form
             finally { _exporting = false; }
             return;
         }
-        _location.Offset(now.X - _grab.X, now.Y - _grab.Y); _grab = now; ApplyLayout();
+        MovePin(now);
     }
+
+    private void MovePin(Point cursor)
+    {
+        _location.Offset(cursor.X - _grab.X, cursor.Y - _grab.Y);
+        _grab = cursor;
+        ApplyLayout(Screen.FromPoint(cursor));
+    }
+
     protected override void OnMouseUp(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
@@ -346,13 +387,14 @@ internal sealed class PinForm : Form
     private void Zoom(float factor)
     {
         var previous = _scale; var anchor = _settings.PinZoomAtCursor ? Win32.CursorPosition() : new Point(_location.X + _windowSize.Width / 2, _location.Y + _windowSize.Height / 2);
-        var max = MaxScale;
+        var screen = CurrentScreen;
+        var max = MaxScale(screen.WorkingArea);
         _scale = Math.Clamp(_scale * factor, Math.Min(MinZoom, max), max);
         _location = new Point((int)Math.Round(anchor.X - (anchor.X - _location.X) * _scale / previous), (int)Math.Round(anchor.Y - (anchor.Y - _location.Y) * _scale / previous));
         _thumbnail = false;
         _zoomBadgeTimer.Stop();
         _zoomBadgeTimer.Start();
-        ApplyLayout();
+        ApplyLayout(screen);
     }
     protected override void OnKeyDown(KeyEventArgs e)
     {
