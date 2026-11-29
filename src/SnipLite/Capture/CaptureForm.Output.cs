@@ -37,10 +37,12 @@ internal sealed partial class CaptureForm
         using var g = Graphics.FromImage(image);
         g.InterpolationMode = InterpolationMode.NearestNeighbor;
         g.PixelOffsetMode = PixelOffsetMode.Half;
-        g.DrawImage(_screenshot, new Rectangle(0, 0, crop.Width, crop.Height), crop, GraphicsUnit.Pixel);
+        if (!_recordingLive || !DrawLiveSource(g, Point.Empty))
+            g.DrawImage(_screenshot, new Rectangle(0, 0, crop.Width, crop.Height), crop, GraphicsUnit.Pixel);
+        _outputCursor?.Draw(g, new Point(_virtual.X + crop.X, _virtual.Y + crop.Y));
         DrawTranslationOverlay(g, new Point(-crop.X, -crop.Y));
 
-        if (_shapes.Count > 0) g.DrawImageUnscaled(GetAnnotationLayer(crop), 0, 0);
+        if (_shapes.Count > 0) DrawCaptureAnnotations(g, crop, Point.Empty);
 
         return image;
     }
@@ -141,7 +143,13 @@ internal sealed partial class CaptureForm
             KeepOpen = keepOpen
         };
 
-        if (!keepOpen)
+        Finish(result);
+    }
+
+    private void Finish(CaptureResult result)
+    {
+        if (!result.KeepOpen && CloseRecordingPanel(() => Finish(result))) return;
+        if (!result.KeepOpen)
         {
             _finished = true;
             Close();
@@ -151,7 +159,7 @@ internal sealed partial class CaptureForm
 
     private void Cancel()
     {
-        if (_finished) return;
+        if (_finished || CloseRecordingPanel(Cancel)) return;
 
         CommitText();
         _finished = true;
