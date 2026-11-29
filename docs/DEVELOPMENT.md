@@ -33,10 +33,11 @@ dotnet build examples/SnipLite.WatermarkPlugin/SnipLite.WatermarkPlugin.csproj -
 | 模块 | 文件 |
 | --- | --- |
 | 程序入口、托盘与热键 | `Program.cs`、`TrayContext.cs`、`HotkeyHost.cs` |
-| 截图与自动选区 | `CaptureForm.cs`、`DesktopTargets.cs`、`CaptureCrosshair.cs` |
-| 标注与文字编辑 | `Annotation.cs`、`AnnotationBar.cs`、`TextEditLayout.cs`、`ImeSink.cs` |
-| OCR 与扫码 | `Services.cs`、`SimdOcr.cs`、`OcrSelection.cs`、`RecognitionResultForm.cs` |
-| 截图翻译 | `CaptureTranslation.cs`、`TranslationPanel.cs`、`TranslationOverlay.cs`、`TranslationService.cs` |
+| 截图与自动选区 | `Capture/CaptureForm.cs`、`Capture/DesktopTargets.cs`、`Capture/CaptureCrosshair.cs` |
+| 截图取像与输出 | `Capture/ScreenCapture.cs`、`Capture/CaptureForm.Output.cs`、`OutputServices.cs` |
+| 标注与文字编辑 | `Capture/CaptureAnnotationEditing.cs`、`Capture/CaptureForm.TextEditing.cs`、`Annotation.cs`、`AnnotationBar.cs` |
+| OCR 与扫码 | `Capture/CaptureForm.Recognition.cs`、`Services.cs`、`SimdOcr.cs`、`OcrSelection.cs` |
+| 截图翻译 | `Capture/CaptureTranslation.cs`、`TranslationPanel.cs`、`TranslationOverlay.cs`、`TranslationService.cs` |
 | 贴图 | `PinForm.cs`、`PinShadowWindow.cs`、`TextImageRenderer.cs` |
 | 首选项与持久化 | `PreferencesForm.cs`、`PreferencesPages.cs`、`AppSettings.cs`、`PreferenceSettings.cs` |
 | 界面语言适配 | `Localization/LanguageService.cs`、`Localization/LocalizedControls.cs`、`Localization/LanguageMonitor.cs` |

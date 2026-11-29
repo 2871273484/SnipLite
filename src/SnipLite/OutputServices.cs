@@ -104,6 +104,20 @@ internal static partial class Services
         return new[] { ".png", ".jpg", ".jpeg" }.Contains(Path.GetExtension(stem).ToLowerInvariant())
             ? Path.ChangeExtension(stem, extension) : stem + extension;
     }
+    public static SaveFileDialog CreateImageSaveDialog(AppSettings settings) => new()
+    {
+        Filter = UiText.T("PNG 图片|*.png|JPEG 图片|*.jpg"),
+        FileName = ImageFileName(settings, settings.RememberImageExtension ? settings.LastImageExtension : ".png"),
+        FilterIndex = settings.RememberImageExtension && settings.LastImageExtension != ".png" ? 2 : 1
+    };
+
+    public static void RememberImageSaveFormat(AppSettings settings, bool jpeg)
+    {
+        if (!settings.RememberImageExtension) return;
+        settings.LastImageExtension = jpeg ? ".jpg" : ".png";
+        settings.Save();
+    }
+
     public static string SaveCaptureFile(Bitmap image, AppSettings settings, string folder, string extension = ".png", bool playSound = true)
     {
         Directory.CreateDirectory(folder);

@@ -11,19 +11,6 @@ internal enum CaptureMode
     Qr
 }
 
-internal sealed class CaptureResult
-{
-    public required Bitmap Image { get; init; }
-
-    /// <summary>Selection in physical screen coordinates.</summary>
-    public required Rectangle Bounds { get; init; }
-
-    /// <summary>True when the user asked for a pinned window instead of a copy.</summary>
-    public bool Pin { get; init; }
-    public CaptureAction? Action { get; init; }
-    public bool KeepOpen { get; init; }
-}
-
 /// <summary>
 /// Full virtual-screen overlay: freeze the desktop, pick a region, annotate it,
 /// then copy / save / pin. All maths are in physical pixels so mixed-DPI
@@ -46,19 +33,6 @@ internal sealed partial class CaptureForm : Form
     private readonly List<Shape> _shapes = new();
     private readonly Stack<List<Shape>> _undo = new();
     private readonly Stack<List<Shape>> _redo = new();
-    private TextShape? _activeText;
-    private TextShape? _editingText;
-    private bool _selectingEditorText;
-    private int _editorSelectionAnchor;
-    private Rectangle _textPreviewBounds;
-    private TextIBeamCursor? _textCursor;
-    private bool _movingText;
-    private bool _resizingText;
-    private float _resizeFontStart;
-    private RectangleF _resizeTextBounds;
-    private Point _textDragOrigin;
-    private Point _textDragCursor;
-    private List<Shape>? _beforeTextDrag;
     private string? _slider;
     private int? _strokeWidthPreview;
     private Bitmap? _annotationLayer;
@@ -107,28 +81,10 @@ internal sealed partial class CaptureForm : Form
     private int _dragMode; // 0 = idle, 1 = new selection / drawing, 2 = move, 3+ = resize anchor
     private Rectangle _dragStartSelection;
     private Point _dragStartCursor;
-    private ImeSink? _ime;
-    private Font? _textFont;
-    private System.Windows.Forms.Timer? _caretTimer;
-    private string _textText = string.Empty;
-    private Point _textAnchor;
-    private Rectangle _caretRect;
-    private Rectangle _composeRect;
-    private bool _caretOn;
     private bool _resultPin;
     private bool _barVisible;
     private readonly ToolTip _toolTip = new() { InitialDelay = 400, ReshowDelay = 100 };
     private string _hoverHint = "";
-    private OcrDocument? _ocrDocument;
-    private bool _ocrMode;
-    private bool _recognitionBusy;
-    private int _recognitionVersion;
-    private CancellationTokenSource? _recognitionCancellation;
-    private int _ocrAnchor = -1;
-    private int _ocrEnd = -1;
-    private bool _selectingText;
-    private Rectangle _ocrCrop;
-    private string? _qrText;
     private Rectangle _lastMagnifierBounds;
     private bool MagnifierVisible => _showMagnifier || _dragMode >= 3 || _settings.AutoMagnifier && !_hasSelection;
     private bool DrawingRectangleOrEllipse => _dragMode == 1 && _current is (RectShape or EllipseShape);
@@ -153,13 +109,8 @@ internal sealed partial class CaptureForm : Form
         _preset = preset;
         if (settings.DetectWindows || settings.DetectElements) _targets = new DesktopTargets();
 
-        // PArgb blits about 3x faster than Argb in GDI+; alpha is opaque after CopyFromScreen
-        _screenshot = new Bitmap(_virtual.Width, _virtual.Height, PixelFormat.Format32bppPArgb);
-        using (var g = Graphics.FromImage(_screenshot))
-        {
-            g.CopyFromScreen(_virtual.Location, Point.Empty, _virtual.Size, CopyPixelOperation.SourceCopy);
-            if (settings.CaptureCursor && !settings.DisableCursorCapture) Win32.DrawCursor(g, _virtual.Location);
-        }
+        _screenshot = ScreenCapture.Capture(_virtual, PixelFormat.Format32bppPArgb,
+            includeCursor: settings.CaptureCursor && !settings.DisableCursorCapture);
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -745,11 +696,13 @@ internal sealed partial class CaptureForm : Form
         Invalidate();
     }
 
-    protected override void OnMouseMove(MouseEventArgs e)
+    protected override void OnMouseMove(MouseEventArgs e) => MovePointer(e.Location);
+
+    private void MovePointer(Point location)
     {
         var previous = _cursor;
         var previousSelection = _selection;
-        _cursor = Clamp(e.Location);
+        _cursor = Clamp(location);
         if (_annotationDrag is not null)
         {
             DragAnnotation(_cursor, (ModifierKeys & Keys.Shift) != 0);
@@ -1082,6 +1035,8 @@ internal sealed partial class CaptureForm : Form
 
             return base.ProcessCmdKey(ref m, keyData);
         }
+
+        if (TryNudgePointer(keyData)) return true;
 
         if (keyData == Keys.Escape)
         {
@@ -1578,19 +1533,6 @@ internal sealed partial class CaptureForm : Form
             if (!IsDisposed && !_sizeEditorOpen && !ContainsFocus && !OwnedForms.Any(form => form.Visible) && !_optionMenus.Any(menu => menu.Visible)) Cancel();
         });
     }
-    private void ExecuteAction(CaptureAction action, bool exit)
-    {
-        if (!_hasSelection || _finished) return;
-        CommitText();
-        if (action == CaptureAction.None) { if (exit) Cancel(); return; }
-        var crop = Crop; if (crop.Width < 1 || crop.Height < 1) return;
-        Finish(new CaptureResult
-        {
-            Image = RenderComposite(crop), Bounds = new Rectangle(crop.X + _virtual.X, crop.Y + _virtual.Y, crop.Width, crop.Height),
-            Pin = action == CaptureAction.Pin, Action = action, KeepOpen = !exit
-        });
-    }
-
     private void RestoreEditorFocus()
     {
         if (_ime is not null) _ime.Focus();
@@ -1726,155 +1668,6 @@ internal sealed partial class CaptureForm : Form
         ShowOptionMenu(menu, "arrowstyle");
     }
 
-    // --------------------------------------------------------------- results
-
-    private async Task RecognizeSelectionAsync(bool ocr)
-    {
-        if (!_hasSelection || _recognitionBusy || _ocrMode || _finished) return;
-        CommitText();
-        ClearQrResult();
-        var crop = Crop;
-        if (crop.Width < 1 || crop.Height < 1) return;
-        using var image = RenderComposite(crop);
-        using var cancellation = new CancellationTokenSource();
-        _recognitionCancellation = cancellation;
-        var version = ++_recognitionVersion;
-        _recognitionBusy = true;
-        _ocrMode = ocr;
-        _ocrCrop = crop;
-        _ocrDocument = null;
-        _ocrAnchor = _ocrEnd = -1;
-        _showMagnifier = false;
-        _bar.OcrMode = ocr;
-        _bar.OcrCopyVisible = false;
-        _bar.ResultCopied = false;
-        _bar.SetStatus(() => ocr ? UiText.T("正在识别文字…  Esc 返回标注") : UiText.T("正在识别二维码 / 条码…  Esc 取消"));
-        UpdateCursor();
-        Invalidate();
-        try
-        {
-            if (ocr)
-            {
-                var document = await Services.RecognizeTextAsync(image, cancellation.Token);
-                if (IsDisposed || version != _recognitionVersion) return;
-                _recognitionBusy = false;
-                _ocrDocument = document;
-                _bar.OcrCopyVisible = document.Characters.Count > 0;
-                _bar.SetStatus(() => document.Characters.Count == 0
-                    ? UiText.T("未识别到文字，按 Esc 返回后调整选区")
-                    : UiText.T("拖动选字 · Ctrl+A 全选 · Ctrl+C 复制 · Esc 返回编辑"));
-            }
-            else
-            {
-                var text = await Task.Run(() => Services.DecodeQr(image), cancellation.Token);
-                if (IsDisposed || version != _recognitionVersion) return;
-                ShowInlineQr(text);
-            }
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            if (IsDisposed || version != _recognitionVersion) return;
-            _recognitionBusy = false;
-            _bar.SetStatus(() => UiText.T("识别失败：") + ex.Message);
-            Toast.Error(_bar.Status);
-        }
-        finally
-        {
-            if (ReferenceEquals(_recognitionCancellation, cancellation)) _recognitionCancellation = null;
-            if (!IsDisposed && version == _recognitionVersion)
-            {
-                UpdateCursor();
-                Invalidate();
-            }
-        }
-    }
-
-    private void ExitRecognition()
-    {
-        _recognitionVersion++;
-        CancelRecognition();
-        _recognitionBusy = _ocrMode = _selectingText = false;
-        Capture = false;
-        _ocrDocument = null;
-        _ocrAnchor = _ocrEnd = -1;
-        _bar.OcrMode = false;
-        _bar.OcrCopyVisible = false;
-        _bar.ResultCopied = false;
-        _bar.Status = "";
-        UpdateCursor();
-        Invalidate();
-    }
-
-    private void CancelRecognition()
-    {
-        _recognitionCancellation?.Cancel();
-        _recognitionCancellation = null;
-    }
-
-    private void ShowInlineQr(string? text)
-    {
-        _recognitionBusy = false;
-        _qrText = string.IsNullOrEmpty(text) ? null : text;
-        _bar.SetStatus(() => _qrText ?? UiText.T("未检测到二维码 / 条码，请调整选区后重试"));
-        _bar.ResultCopyVisible = _qrText is not null;
-        _bar.ResultCopied = false;
-        UpdateCursor(); Invalidate();
-    }
-    private void ClearQrResult()
-    {
-        if (_qrText is null && !_bar.ResultCopyVisible) return;
-        _qrText = null; _bar.ResultCopyVisible = false; _bar.ResultCopied = false; _bar.Status = "";
-    }
-    private void CopyInlineQr()
-    {
-        if (string.IsNullOrEmpty(_qrText)) return;
-        try { Clipboard.SetText(_qrText); _bar.ResultCopied = true; }
-        catch { _bar.ResultCopied = false; Toast.Error(UiText.T("复制失败，请重试")); }
-        Invalidate();
-    }
-
-    private void CopyOcrText(bool allIfUnselected = false)
-    {
-        var text = allIfUnselected && (_ocrAnchor < 0 || _ocrEnd < 0)
-            ? _ocrDocument?.Text ?? "" : _ocrDocument?.GetText(_ocrAnchor, _ocrEnd) ?? "";
-        if (text.Length == 0)
-        {
-            _bar.SetStatus(() => UiText.T("请先拖动选择文字，或按 Ctrl+A 全选"));
-        }
-        else
-        {
-            try
-            {
-                Clipboard.SetText(text);
-                _bar.ResultCopied = true;
-                _bar.SetStatus(() => UiText.T("已复制选中文字，可继续划词 · Esc 返回标注"));
-            }
-            catch { _bar.SetStatus(() => UiText.T("复制失败，请重试")); }
-        }
-        Invalidate();
-    }
-
-    private void DrawOcrSelection(Graphics g)
-    {
-        if (!_ocrMode || _ocrDocument is null) return;
-        using var fill = new SolidBrush(Color.FromArgb(100, _bar.Accent));
-        using var line = new Pen(Color.FromArgb(150, _bar.Accent), Math.Max(1, Ui));
-        var start = Math.Min(_ocrAnchor, _ocrEnd);
-        var end = Math.Max(_ocrAnchor, _ocrEnd);
-        for (var i = 0; i < _ocrDocument.Characters.Count; i++)
-        {
-            var bounds = _ocrDocument.Characters[i].Bounds;
-            bounds.Offset(_ocrCrop.Location);
-            if (start >= 0 && i >= start && i <= end)
-            {
-                bounds.Inflate(Math.Max(1, bounds.Height * .12f), Math.Max(1, Ui));
-                g.FillRectangle(fill, bounds);
-            }
-            else g.DrawLine(line, bounds.Left, bounds.Bottom, bounds.Right, bounds.Bottom);
-        }
-    }
-
     private void UpdateHint()
     {
         var hint = AnnotationBar.Hint(ToolbarHitTest(_cursor), _ocrMode);
@@ -1891,446 +1684,6 @@ internal sealed partial class CaptureForm : Form
         if (_hoverHint == hint) return;
         _hoverHint = hint;
         _toolTip.SetToolTip(this, hint);
-    }
-
-    private Rectangle Crop =>
-        Rectangle.Intersect(_selection, new Rectangle(0, 0, _virtual.Width, _virtual.Height));
-
-    private Bitmap RenderComposite(Rectangle crop)
-    {
-        var image = new Bitmap(crop.Width, crop.Height, PixelFormat.Format32bppArgb);
-
-        using var g = Graphics.FromImage(image);
-        g.InterpolationMode = InterpolationMode.NearestNeighbor;
-        g.PixelOffsetMode = PixelOffsetMode.Half;
-        g.DrawImage(_screenshot, new Rectangle(0, 0, crop.Width, crop.Height), crop, GraphicsUnit.Pixel);
-        DrawTranslationOverlay(g, new Point(-crop.X, -crop.Y));
-
-        if (_shapes.Count > 0) g.DrawImageUnscaled(GetAnnotationLayer(crop), 0, 0);
-
-        return image;
-    }
-
-    private void Copy()
-    {
-        if (!_hasSelection) return;
-        CommitText();
-
-        var crop = Crop;
-        if (crop.Width < 1 || crop.Height < 1) return;
-
-        Finish(new CaptureResult
-        {
-            Image = RenderComposite(crop),
-            Bounds = new Rectangle(crop.X + _virtual.X, crop.Y + _virtual.Y, crop.Width, crop.Height),
-            Pin = _resultPin,
-            Action = CaptureAction.Copy
-        });
-    }
-
-    private void SaveAs()
-    {
-        if (!_hasSelection) return;
-        CommitText();
-
-        var crop = Crop;
-        if (crop.Width < 1 || crop.Height < 1) return;
-
-        using var dialog = new SaveFileDialog
-        {
-            Filter = UiText.T("PNG 图片|*.png|JPEG 图片|*.jpg"),
-            FileName = Services.ImageFileName(_settings, _settings.RememberImageExtension ? _settings.LastImageExtension : ".png"),
-            FilterIndex = _settings.RememberImageExtension && _settings.LastImageExtension != ".png" ? 2 : 1
-        };
-
-        if (dialog.ShowDialog(this) != DialogResult.OK)
-            return;
-
-        try
-        {
-            using var image = RenderComposite(crop);
-            var jpeg = dialog.FilterIndex == 2;
-            Services.SaveImage(image, dialog.FileName, jpeg, _settings.JpegQuality);
-            if (_settings.SoundOnSave) _ = Services.PlaySoundAsync(_settings.CaptureSound);
-            if (_settings.RememberImageExtension) { _settings.LastImageExtension = jpeg ? ".jpg" : ".png"; _settings.Save(); }
-            Toast.Show(UiText.T("已保存：") + Path.GetFileName(dialog.FileName));
-        }
-        catch (Exception ex)
-        {
-            Toast.Show(UiText.T("保存失败：") + ex.Message);
-        }
-    }
-
-    private void CopySelectionToClipboard()
-    {
-        var crop = Crop;
-        if (crop.Width < 1 || crop.Height < 1) return;
-        try
-        {
-            using var image = RenderComposite(crop);
-            Services.CopyImage(image, _settings.CaptureBitmapClipboard, _settings);
-        }
-        catch (Exception ex) { AppLog.Write("自动复制截图失败", ex); Toast.Error(UiText.T("自动复制截图失败：") + ex.Message); }
-    }
-
-    private bool TryCopyAndExitAfterSelection()
-    {
-        if (!_hasSelection || !_settings.CopyAndExitAfterCapture || _ocrCapture || _qrCaptureOnly || _translationCapture)
-            return false;
-        var crop = Crop;
-        if (crop.Width < 1 || crop.Height < 1) return false;
-        ExecuteAction(CaptureAction.Copy, true);
-        return true;
-    }
-
-    private void Confirm()
-    {
-        if (_finished || !_hasSelection) return;
-
-        CommitText();
-
-        var crop = Crop;
-        if (crop.Width < 1 || crop.Height < 1) return;
-
-        Finish(new CaptureResult
-        {
-            Image = RenderComposite(crop),
-            Bounds = new Rectangle(crop.X + _virtual.X, crop.Y + _virtual.Y, crop.Width, crop.Height),
-            Pin = _resultPin
-        });
-    }
-
-    internal bool TryPinSelection()
-    {
-        if (_finished || _sizeEditorOpen || !_hasSelection || _dragging || _current is not null || _annotationDrag is not null || _movingText || _resizingText || _dragMode != 0)
-            return false;
-        if (Crop.Width < 1 || Crop.Height < 1) return false;
-        _resultPin = true;
-        Confirm();
-        return true;
-    }
-
-    private void Finish(CaptureResult result)
-    {
-        if (!result.KeepOpen) { _finished = true; Close(); }
-        Done?.Invoke(result);
-    }
-
-    private void Cancel()
-    {
-        if (_finished) return;
-
-        CommitText();
-        _finished = true;
-        Close();
-        Done?.Invoke(null);
-    }
-
-    // ------------------------------------------------------------ text input
-
-    /// <summary>
-    /// Snipaste's text tool has no visible box: the glyphs and the caret are
-    /// painted straight onto the frozen screenshot, while a 1x1 edit control
-    /// follows the caret to receive keyboard and IME input. Nothing opaque is
-    /// ever laid over the image, so the live preview is exactly what the
-    /// committed <see cref="TextShape"/> will look like.
-    /// </summary>
-    private void BeginText(Point p)
-    {
-        StartTextInput(p, null, null);
-    }
-
-    private void EditText(TextShape text, Point caretPoint)
-    {
-        CommitText();
-        LoadTextStyle(text);
-        StartTextInput(text.At, text, caretPoint);
-    }
-
-    private void StartTextInput(Point p, TextShape? existing, Point? caretPoint)
-    {
-        CommitText();
-
-        _textAnchor = p;
-        _textText = existing?.Text ?? string.Empty;
-
-        _activeText = existing; _editingText = existing;
-        _textFont = TextShape.CreateFont(_bar.FontFamily, _bar.FontSize, TextShape.StyleOf(_bar.Bold, _bar.Italic));
-
-        _ime = new ImeSink
-        {
-            BorderStyle = BorderStyle.None,
-            Multiline = true,
-            AcceptsReturn = true,
-            WordWrap = false,
-            ScrollBars = ScrollBars.None,
-            TabStop = false,
-            ShortcutsEnabled = true,
-            BackColor = Color.FromArgb(30, 30, 30),
-            ForeColor = Color.FromArgb(30, 30, 30),
-            Font = _textFont,
-            Location = p,
-            Size = new Size(1, 1)
-        };
-        _ime.Text = _textText;
-        _ime.Select(_textText.Length, 0);
-
-        _ime.TextChanged += (_, _) =>
-        {
-            _textText = _ime?.Text ?? string.Empty;
-            RestartCaret();
-            RefreshText();
-        };
-
-        _ime.KeyUp += (_, _) =>
-        {
-            if (_ime is null) return;
-            RestartCaret();
-            RefreshText();
-        };
-
-        _ime.CompositionChanged += () =>
-        {
-            RestartCaret();
-            RefreshText();
-        };
-
-        _ime.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode != Keys.Enter || e.Shift) return;
-
-            e.SuppressKeyPress = true;
-            if (CommitText()) Invalidate();
-        };
-
-        Controls.Add(_ime);
-
-        RestartCaret();
-        _ime.Focus();
-        if (caretPoint is Point point) PlaceTextCaret(point, false);
-        RefreshText(); InvalidateAnnotations(); UpdateCursor();
-    }
-
-    private void RestyleText()
-    {
-        if (_activeText is not null && _ime is null)
-        {
-            SaveUndo();
-            _activeText.FontFamily = _bar.FontFamily; _activeText.FontSize = _bar.FontSize;
-            _activeText.Bold = _bar.Bold; _activeText.Italic = _bar.Italic; _activeText.Color = _bar.Color;
-            InvalidateAnnotations();
-        }
-        if (_ime is null) return;
-
-        var oldFont = _textFont;
-        _textFont = TextShape.CreateFont(_bar.FontFamily, _bar.FontSize, TextShape.StyleOf(_bar.Bold, _bar.Italic));
-        _ime.Font = _textFont;
-        oldFont?.Dispose();
-
-        RefreshText(); UpdateCursor();
-        Invalidate(_selection);
-    }
-
-    private void RestartCaret()
-    {
-        _caretOn = true;
-
-        if (_caretTimer is null)
-        {
-            _caretTimer = new System.Windows.Forms.Timer { Interval = 530 };
-            _caretTimer.Tick += (_, _) =>
-            {
-                _caretOn = !_caretOn;
-                InvalidateCaret();
-            };
-        }
-        else
-        {
-            _caretTimer.Stop();
-        }
-
-        _caretTimer.Start();
-    }
-
-    /// <summary>Invalidate only the caret / composition strip, never the 4K overlay.</summary>
-    private void InvalidateCaret()
-    {
-        var dirty = Rectangle.Union(_caretRect, _composeRect);
-        if (dirty.IsEmpty) return;
-
-        dirty.Inflate(12, 4);
-        Invalidate(dirty);
-    }
-
-    private void RefreshText()
-    {
-        if (_ime is null || _textFont is null) return;
-
-        var previous = Rectangle.Union(_textPreviewBounds, Rectangle.Union(_caretRect, _composeRect));
-        UpdateCaret();
-        using (var graphics = CreateGraphics())
-            _textPreviewBounds = TextEditLayout.Bounds(graphics, _textFont, PreviewText(), _textAnchor);
-
-        var dirty = Rectangle.Union(previous, Rectangle.Union(_textPreviewBounds, Rectangle.Union(_caretRect, _composeRect)));
-        if (dirty.IsEmpty) return;
-
-        dirty.Inflate(12, 12);
-        Invalidate(dirty);
-    }
-
-    private void PlaceTextCaret(Point point, bool extend)
-    {
-        if (_ime is null || _textFont is null) return;
-        using var graphics = CreateGraphics();
-        var index = TextEditLayout.HitTest(graphics, _textFont, _textText, _textAnchor, point);
-        var anchor = extend ? _ime.SelectionStart : index;
-        _ime.Select(Math.Min(anchor, index), Math.Abs(index - anchor));
-        _ime.Focus(); RestartCaret(); RefreshText();
-    }
-
-    private void UpdateCaret()
-    {
-        _caretRect = Rectangle.Empty;
-        _composeRect = Rectangle.Empty;
-
-        if (_ime is null || _textFont is null) return;
-
-        using var g = CreateGraphics();
-        var index = Math.Clamp(_ime.SelectionStart, 0, _textText.Length);
-        _caretRect = TextEditLayout.Caret(g, _textFont, _textText, _textAnchor, index);
-
-        // keep the hidden sink under the caret so IME windows anchor correctly
-        _ime.Bounds = new Rectangle(_caretRect.X, _caretRect.Bottom, 1, 1);
-
-        var compose = _ime.Composition;
-
-        if (compose.Length > 0)
-        {
-            _composeRect = TextEditLayout.Bounds(g, _textFont, compose, _caretRect.Location);
-        }
-    }
-
-    private void DrawTextPreview(Graphics g)
-    {
-        if (_ime is null || _textFont is null) return;
-
-        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-
-        var compose = _ime.Composition;
-        var index = Math.Clamp(_ime.SelectionStart, 0, _textText.Length);
-        var selectionLength = _ime.SelectionLength;
-        var display = PreviewText();
-        if (compose.Length == 0 && selectionLength > 0)
-        {
-            using var selection = new SolidBrush(Color.FromArgb(105, _settings.Accent));
-            foreach (var rect in TextEditLayout.Selection(g, _textFont, _textText, _textAnchor, index, selectionLength))
-                g.FillRectangle(selection, rect);
-        }
-        using (var brush = new SolidBrush(_bar.Color))
-            if (display.Length > 0) g.DrawString(display, _textFont, brush, _textAnchor, StringFormat.GenericTypographic);
-
-        if (_caretOn && (selectionLength == 0 || compose.Length > 0))
-        {
-            var caret = compose.Length == 0 ? _caretRect
-                : TextEditLayout.Caret(g, _textFont, display, _textAnchor, index + Math.Clamp(_ime.CompositionCaret, 0, compose.Length));
-            TextEditLayout.DrawCaret(g, caret, _settings.Accent, Ui);
-        }
-
-        if (_composeRect.Width > 0)
-        {
-            using var underline = new Pen(_bar.Color, 1f);
-            g.DrawLine(underline, _composeRect.Left, _composeRect.Bottom - 1, _composeRect.Right, _composeRect.Bottom - 1);
-        }
-    }
-
-    private string PreviewText()
-    {
-        if (_ime is null || _ime.Composition.Length == 0) return _textText;
-        var index = Math.Clamp(_ime.SelectionStart, 0, _textText.Length);
-        return _textText[..index] + _ime.Composition + _textText[(index + _ime.SelectionLength)..];
-    }
-
-    private bool CommitText()
-    {
-        if (_ime is null) return false;
-
-        var text = _textText;
-        var existing = _editingText;
-        var anchor = _textAnchor;
-        var color = _bar.Color;
-        var fontSize = _bar.FontSize;
-        var family = _bar.FontFamily;
-        var bold = _bar.Bold;
-        var italic = _bar.Italic;
-
-        EndText();
-
-        if (existing is not null)
-        {
-            var changed = existing.Text != text || existing.FontFamily != family || existing.FontSize != fontSize
-                || existing.Color != color || existing.Bold != bold || existing.Italic != italic;
-            if (changed)
-            {
-                SaveUndo();
-                existing.Text = text; existing.FontFamily = family; existing.FontSize = fontSize;
-                existing.Color = color; existing.Bold = bold; existing.Italic = italic;
-                if (string.IsNullOrWhiteSpace(text)) _shapes.Remove(existing);
-            }
-            _activeText = _shapes.Contains(existing) ? existing : null;
-        }
-        else if (!string.IsNullOrWhiteSpace(text))
-        {
-            SaveUndo();
-            _activeText = new TextShape
-            {
-                At = anchor,
-                Text = text,
-                Color = color,
-                FontSize = fontSize,
-                FontFamily = family,
-                Bold = bold,
-                Italic = italic
-            };
-            _shapes.Add(_activeText);
-        }
-
-        InvalidateAnnotations(); RestoreFocus(); UpdateCursor();
-        return true;
-    }
-
-    private void CancelText()
-    {
-        if (_ime is null) return;
-
-        var existing = _editingText;
-        EndText(); _activeText = existing;
-        if (existing is not null) LoadTextStyle(existing);
-        RestoreFocus();
-        InvalidateAnnotations(); UpdateCursor();
-    }
-
-    private void EndText()
-    {
-        _caretTimer?.Stop();
-        _caretTimer?.Dispose();
-        _caretTimer = null;
-
-        if (_ime is not null)
-        {
-            Controls.Remove(_ime);
-            _ime.Dispose();
-            _ime = null;
-        }
-
-        _textFont?.Dispose();
-        _textFont = null;
-
-        _textText = string.Empty;
-        _editingText = null;
-        _selectingEditorText = false;
-        _textPreviewBounds = Rectangle.Empty;
-        _caretRect = Rectangle.Empty;
-        _composeRect = Rectangle.Empty;
     }
 
     private void RestoreFocus()
@@ -2357,6 +1710,27 @@ internal sealed partial class CaptureForm : Form
     private Point Clamp(Point p) => new(
         Math.Clamp(p.X, 0, _virtual.Width - 1),
         Math.Clamp(p.Y, 0, _virtual.Height - 1));
+
+    private bool TryNudgePointer(Keys key)
+    {
+        if (_hasSelection || _finished || _sizeEditorOpen || _sizeBadgePressed) return false;
+        var offset = key switch
+        {
+            Keys.W => new Point(0, -1),
+            Keys.A => new Point(-1, 0),
+            Keys.S => new Point(0, 1),
+            Keys.D => new Point(1, 0),
+            _ => Point.Empty
+        };
+        if (offset.IsEmpty) return false;
+
+        var next = Win32.CursorPosition();
+        next.Offset(offset);
+        if (_virtual.Contains(next) && Screen.AllScreens.Any(screen => screen.Bounds.Contains(next))
+            && Win32.SetCursorPos(next.X, next.Y))
+            MovePointer(CursorToLocal());
+        return true;
+    }
 
     /// <summary>
     /// Physical cursor position relative to the overlay. Using GetCursorPos keeps
@@ -2543,33 +1917,6 @@ internal sealed partial class CaptureForm : Form
         }
 
         Cursor = Cursors.Cross;
-    }
-
-    private Rectangle TextResizeHandle(Graphics graphics, TextShape text)
-    {
-        var bounds = ReferenceEquals(text, _editingText) && _textFont is not null
-            ? TextEditLayout.Bounds(graphics, _textFont, _textText, _textAnchor) : text.Bounds(graphics);
-        var size = Math.Max(7, (int)(7 * Ui));
-        return new Rectangle((int)bounds.Right - size / 2, (int)bounds.Bottom - size / 2, size, size);
-    }
-
-    private Rectangle TextMoveFrame(Graphics graphics, TextShape text) =>
-        Rectangle.Inflate(Rectangle.Ceiling(text.Bounds(graphics)), Math.Max(5, (int)(5 * Ui)), Math.Max(5, (int)(5 * Ui)));
-
-    private void SetTextCursor(TextShape? text)
-    {
-        using var graphics = CreateGraphics();
-        using var font = TextShape.CreateFont(text?.FontFamily ?? _bar.FontFamily, text?.FontSize ?? _bar.FontSize,
-            TextShape.StyleOf(text?.Bold ?? _bar.Bold, text?.Italic ?? _bar.Italic));
-        var height = Math.Clamp((int)Math.Ceiling((_textFont ?? font).GetHeight(graphics)), 8, 1024);
-        if (_textCursor?.Height == height) { Cursor = _textCursor.Cursor; return; }
-        try
-        {
-            var cursor = new TextIBeamCursor(height); var previous = _textCursor;
-            _textCursor = cursor; Cursor = cursor.Cursor; previous?.Dispose();
-        }
-        catch (System.ComponentModel.Win32Exception) { Cursor = Cursors.IBeam; }
-        catch (ArgumentException) { Cursor = Cursors.IBeam; }
     }
 
     protected override void OnMouseLeave(EventArgs e)
