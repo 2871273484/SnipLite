@@ -438,16 +438,13 @@ internal sealed class PinForm : Form
     }
     private void SaveAs()
     {
-        using var dialog = new SaveFileDialog
-        {
-            Filter = UiText.T("PNG 图片|*.png|JPEG 图片|*.jpg"), FileName = Services.ImageFileName(_settings, _settings.RememberImageExtension ? _settings.LastImageExtension : ".png"),
-            FilterIndex = _settings.RememberImageExtension && _settings.LastImageExtension != ".png" ? 2 : 1
-        };
+        using var dialog = Services.CreateImageSaveDialog(_settings);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            Services.SaveImage(_image, dialog.FileName, dialog.FilterIndex == 2, _settings.JpegQuality);
-            if (_settings.RememberImageExtension) { _settings.LastImageExtension = dialog.FilterIndex == 2 ? ".jpg" : ".png"; _settings.Save(); }
+            var jpeg = dialog.FilterIndex == 2;
+            Services.SaveImage(_image, dialog.FileName, jpeg, _settings.JpegQuality);
+            Services.RememberImageSaveFormat(_settings, jpeg);
             Toast.Show(UiText.T("已保存：") + Path.GetFileName(dialog.FileName));
         }
         catch (Exception ex) { Toast.Error(UiText.T("保存失败：") + ex.Message); }

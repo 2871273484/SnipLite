@@ -31,6 +31,12 @@ internal static class Program
                 Console.WriteLine($"PASS: {_checks} pin desktop checks.");
                 return 0;
             }
+            if (args.Contains("--live-overlay-capture"))
+            {
+                ScrollOverlayCapture();
+                Console.WriteLine($"PASS: {_checks} live overlay capture checks.");
+                return 0;
+            }
             if (args.Contains("--alignment-diagnostics"))
             {
                 Algorithms();
@@ -54,8 +60,10 @@ internal static class Program
             SparseOverlapMatching();
             DistantRivalAfterNearbyVerification();
             CaptureLifecycle();
+            ScrollModePreference();
             ScrollTargetRecovery();
             ScrollUi();
+            ProgressPreviewPaint();
             PreviewUi();
             PreviewForeground();
             TextCaret();
@@ -385,6 +393,23 @@ internal static class Program
         var toolbar = ScrollCaptureForm.ToolbarBounds(region, new Size(850, 180), new[] { area });
         Check(toolbar is Rectangle rect && area.Contains(rect) && !rect.IntersectsWith(region), "toolbar avoids selection on negative-coordinate monitor");
         Check(ScrollCaptureForm.ToolbarBounds(area, new Size(850, 180), new[] { area }) is null, "full-screen selection without toolbar space rejected");
+
+        var workArea = new Rectangle(0, 0, 1200, 800);
+        var centerSelection = new Rectangle(400, 150, 450, 590);
+        var controls = new Rectangle(300, 40, 584, 94);
+        var right = ScrollProgressPreview.FindBounds(centerSelection, controls, [workArea], 96);
+        Check(right is { } rightBounds && rightBounds.Left > centerSelection.Right && workArea.Contains(rightBounds) &&
+            !rightBounds.IntersectsWith(controls), "capture progress fits on the right without covering the selection or toolbar");
+        var rightSelection = new Rectangle(630, 150, 570, 590);
+        var left = ScrollProgressPreview.FindBounds(rightSelection, controls, [workArea], 144);
+        Check(left is { } leftBounds && leftBounds.Right < rightSelection.Left && workArea.Contains(leftBounds) &&
+            !leftBounds.IntersectsWith(controls), "capture progress uses the left side when the right has no space at higher DPI");
+        var wideSelection = new Rectangle(0, 100, 1200, 430);
+        var beside = ScrollProgressPreview.FindBounds(wideSelection, controls, [workArea], 96);
+        Check(beside is { } besideBounds && besideBounds.Top > wideSelection.Bottom && workArea.Contains(besideBounds),
+            "a full-width capture can show progress below the selection");
+        Check(ScrollProgressPreview.FindBounds(workArea, controls, [workArea], 96) is null,
+            "capture progress stays out of a full-screen selection");
     }
 
     private static void FixedEdgeMatching()
@@ -447,6 +472,94 @@ internal static class Program
         for (var i = 0; i < repeatedB.Length; i++) repeatedB[i] = (byte)Math.Min(255, repeatedB[i] + 6);
         Check(FrameMatcher.Match(new(338, height, repeatedA), new(338, height, repeatedB)).Kind == MatchKind.Uncertain, "moderate repaint tolerance does not accept ambiguous repetition");
     }
+
+    private static void ScrollModePreference()
+    {
+        var directory = Directory.CreateTempSubdirectory("SnipLite-scroll-mode-");
+        var previousContext = SynchronizationContext.Current;
+        var captureContext = new ScrollModeTestContext();
+        SynchronizationContext.SetSynchronizationContext(captureContext);
+        try
+        {
+            var selection = Screen.PrimaryScreen!.WorkingArea.Location + new Size(40, 180);
+            var host = new FakeHost { Selection = new Rectangle(selection, new Size(240, 160)) };
+
+            using (var plugin = LoadPlugin())
+            {
+                OpenCapture(plugin, expected: true, changeTo: false);
+                OpenCapture(plugin, expected: false);
+            }
+
+            using (var plugin = LoadPlugin())
+                OpenCapture(plugin, expected: false, changeTo: true);
+            using (var plugin = LoadPlugin())
+                OpenCapture(plugin, expected: true);
+
+            ScrollCapturePlugin LoadPlugin()
+            {
+                var plugin = new ScrollCapturePlugin();
+                plugin.Initialize(new ScrollModeContext(host, directory.FullName));
+                return plugin;
+            }
+
+            void OpenCapture(ScrollCapturePlugin plugin, bool expected, bool? changeTo = null)
+            {
+                bool? openedInAutomaticMode = null;
+                host.OnStyleWindow = form =>
+                {
+                    if (form is not ScrollCaptureForm) return;
+                    form.Shown += (_, _) =>
+                    {
+                        var toggle = Descendants(form).OfType<ScrollToggle>().Single();
+                        openedInAutomaticMode = toggle.Checked;
+                        if (changeTo is bool value) toggle.Checked = value;
+                        form.BeginInvoke(form.Close);
+                    };
+                };
+                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var capture = plugin.CaptureAsync(host, cancellation.Token);
+                var deadline = Environment.TickCount64 + 6000;
+                while (!capture.IsCompleted && Environment.TickCount64 < deadline)
+                {
+                    Application.DoEvents();
+                    captureContext.Drain();
+                    Thread.Sleep(1);
+                }
+                Check(capture.IsCompleted, "capture closes after inspecting the initial scroll mode");
+                using var result = capture.GetAwaiter().GetResult();
+                Check(openedInAutomaticMode == expected, $"new capture restores automatic scrolling = {expected}; got {openedInAutomaticMode}");
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private sealed class ScrollModeTestContext : SynchronizationContext
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<Action> _callbacks = new();
+
+        public override void Post(SendOrPostCallback callback, object? state) => _callbacks.Enqueue(() => callback(state));
+
+        internal void Drain()
+        {
+            while (_callbacks.TryDequeue(out var action)) action();
+        }
+    }
+
+    private sealed class ScrollModeContext(IPluginHost host, string directory) : IPluginContext
+    {
+        public IPluginHost Host => host;
+        public string DataDirectory => directory;
+        public IDisposable RegisterCaptureProvider(ICaptureProvider provider) => new CancellationTokenSource();
+
+        public IDisposable RegisterCommand(PluginCommand command) => throw new NotSupportedException();
+        public IDisposable RegisterImageProcessor(IImageProcessor processor) => throw new NotSupportedException();
+        public IDisposable RegisterOutputProvider(IOutputProvider provider) => throw new NotSupportedException();
+    }
+
 
     private static void CaptureLifecycle()
     {
@@ -665,6 +778,84 @@ internal static class Program
             AssertPixels(result, source, 144);
         }
 
+        var manualRegion = new Rectangle(0, 0, 160, 120);
+        using (var host = new RecoveryHost(source))
+        using (var session = new ScrollUiPreview(host, manualRegion, host.Target) { Location = new Point(-20000, -20000) })
+        {
+            session.Show();
+            using var first = host.CaptureRegion(manualRegion);
+            var store = new ScrollImageStore(first);
+            Field(session, "_store", store);
+            Field(session, "_outline", new CaptureOutline(manualRegion, Color.Blue));
+            var automatic = Descendants(session).OfType<ScrollToggle>().Single();
+            var progressField = typeof(ScrollCaptureForm).GetField("_progress", flags)!;
+            typeof(ScrollCaptureForm).GetMethod("UpdateProgress", flags)!.Invoke(session, new object[] { first });
+            var progress = (ScrollProgressPreview)progressField.GetValue(session)!;
+            Check(automatic.Checked && progress.Visible && progress.CapturedHeight == manualRegion.Height && progress.LatestHeight == 0,
+                "the first captured frame is visible before the first automatic step");
+            automatic.Checked = false;
+            Check(ReferenceEquals(progress, progressField.GetValue(session)) && progress.Visible,
+                "switching to manual keeps the same progress window");
+
+            foreach (var offset in new[] { 30, 60, 90 })
+            {
+                host.Offset = offset;
+                Tick(session);
+                Check(store.Height == manualRegion.Height + offset, "manual captures moving frames without waiting for repeated samples");
+                Check(progress.CapturedHeight == store.Height && progress.LatestHeight == 30,
+                    "the preview highlights and measures each accepted strip");
+            }
+            Tick(session);
+            Check(store.Count == 4, "manual ignores a duplicate of an accepted frame");
+
+            host.Blank = true;
+            for (var i = 0; i < 6; i++) Tick(session);
+            Check(store.Count == 4 && !Value<bool>(session, "_paused") &&
+                host.Messages.Count(message => message.Contains("Manual scroll frame skipped")) == 1,
+                "manual skips repeated blank frames without pausing or replacing the stitch reference");
+
+            host.Blank = false;
+            host.Offset = 230;
+            Tick(session);
+            Check(store.Count == 4 && !Value<bool>(session, "_paused"), "manual keeps capturing after a jump without overlap");
+            Check(progress.CapturedHeight == manualRegion.Height + 90,
+                "blank and rejected frames leave the preview at the last accepted height");
+
+            host.Offset = 50;
+            Tick(session);
+            Check(store.Count == 4 && !Value<bool>(session, "_paused"), "scrolling back through captured content does not grow or pause the result");
+            host.Offset = 90;
+            Tick(session);
+            Check(store.Count == 4, "returning to the last accepted viewport does not duplicate it");
+            host.Offset = 120;
+            Tick(session);
+            Check(store.Count == 5 && store.Height == 240, "manual resumes automatically from the original reference");
+
+            var undo = Descendants(session).OfType<SnipLite.ScrollCapture.ScrollButton>().Single(button => button.Glyph == "undo");
+            undo.PerformClick();
+            Check(progress.CapturedHeight == 210, "undo removes the last strip from the live preview");
+            automatic.Checked = true;
+            Check(ReferenceEquals(progress, progressField.GetValue(session)) && progress.Visible && progress.CapturedHeight == 210,
+                "switching to automatic keeps the same accepted progress visible");
+            automatic.Checked = false;
+            Descendants(session).OfType<SnipLite.ScrollCapture.ScrollButton>().Single(button => button.Glyph == "resume").PerformClick();
+            Tick(session);
+
+            host.Offset = 145;
+            var completion = ScrollCapturePlugin.ObserveCompletion(session);
+            var finish = (Task)typeof(ScrollCaptureForm).GetMethod("FinishAsync", flags)!.Invoke(session, null)!;
+            var deadline = Environment.TickCount64 + 10000;
+            while (!finish.IsCompleted && Environment.TickCount64 < deadline) { Application.DoEvents(); Thread.Sleep(1); }
+            Check(finish.IsCompleted && completion.IsCompleted, "finishing manual capture completes within timeout");
+            finish.GetAwaiter().GetResult();
+            using var result = completion.GetAwaiter().GetResult();
+            Check(result is not null && result.Image.Height == 265 && host.Target.Steps == 0,
+                "manual finish captures the last visible movement and never sends scrolling input");
+            AssertPixels(result!.Image, source, 265);
+            Check(progress.IsDisposed, "closing the session disposes its progress preview");
+        }
+
+
         var footerRegion = new Rectangle(0, 0, 160, 180);
         using (var host = new RecoveryHost(source) { FooterHeight = 36 })
         using (var session = new ScrollCaptureForm(host, footerRegion, CancellationToken.None, host.Target))
@@ -700,7 +891,8 @@ internal static class Program
             for (var y = 0; y < first.Height; y++)
                 Check(first.GetPixel(80, y) == original.GetPixel(80, y), "original screenshot pixels are restored after undo");
         }
-        FixedEdgesComposition(Tick);
+        FixedEdgesComposition(Tick, automatic: true);
+        FixedEdgesComposition(Tick, automatic: false);
     }
 
     private sealed class FakeScrollWindows : IScrollWindowApi
@@ -804,7 +996,9 @@ internal static class Program
                 var status = Descendants(form).OfType<ScrollStatus>().Single();
                 var textWidth = status.Width - (int)(20 * form.DeviceDpi / 96f) - (int)(10 * form.DeviceDpi / 96f);
                 Check(TextRenderer.MeasureText(status.Text, status.Font).Width <= textWidth, $"pause message fits {language}");
-                Check(!status.Text.Any(char.IsDigit) && status.AccessibleName == status.Text, "capture status only exposes a plain-language pause message");
+                var fallback = new PluginText("Captured {0:N0} px · {1}", "已截 {0:N0} 像素 · {1}", "已截 {0:N0} 像素 · {1}").Get(host.Language);
+                Check(status.Text == string.Format(fallback, store.Height, reason) && status.AccessibleName == status.Text,
+                    "when no preview is shown, the toolbar exposes the accepted height and plain-language pause message");
                 using var diagnostic = new Bitmap(form.Width, form.Height);
                 form.DrawToBitmap(diagnostic, new Rectangle(Point.Empty, form.Size));
                 diagnostic.Save(Path.Combine(artifacts, $"scroll-{language}-{(dark ? "dark" : "light")}-alignment.png"));
@@ -814,7 +1008,7 @@ internal static class Program
         finally { SnipLite.Localization.LanguageService.Configure(originalLanguage); }
     }
 
-    private static void FixedEdgesComposition(Action<ScrollCaptureForm> tick)
+    private static void FixedEdgesComposition(Action<ScrollCaptureForm> tick, bool automatic)
     {
         const int width = 252, height = 210, offset = 38;
         var edges = new Padding(29, 23, 31, 28);
@@ -852,23 +1046,35 @@ internal static class Program
             CaptureFrame = start => new Bitmap(start == 0 ? first : start == offset ? second : third)
         };
         var region = new Rectangle(Point.Empty, frameSize);
-        using var session = new ScrollCaptureForm(host, region, CancellationToken.None, host.Target);
+        using var session = new ScrollUiPreview(host, region, host.Target) { Location = new Point(-20000, -20000) };
+        session.Show();
         var store = new ScrollImageStore(first);
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         typeof(ScrollCaptureForm).GetField("_store", flags)!.SetValue(session, store);
-        using var scrolling = new AutoScrollController(host.Target);
-        scrolling.Start();
-        typeof(ScrollCaptureForm).GetField("_scroller", flags)!.SetValue(session, scrolling);
-        host.Target.OnStep = () => { host.Offset += offset; return true; };
-        for (var i = 0; i < 2; i++)
+        typeof(ScrollCaptureForm).GetField("_outline", flags)!.SetValue(session, new CaptureOutline(region, Color.Blue));
+        typeof(ScrollCaptureForm).GetMethod("UpdateProgress", flags)!.Invoke(session, new object[] { first });
+        var progress = (ScrollProgressPreview)typeof(ScrollCaptureForm).GetField("_progress", flags)!.GetValue(session)!;
+        if (automatic)
         {
+            var scrolling = new AutoScrollController(host.Target);
+            scrolling.Start();
+            typeof(ScrollCaptureForm).GetField("_scroller", flags)!.SetValue(session, scrolling);
+            host.Target.OnStep = () => { host.Offset += offset; return true; };
+            for (var i = 0; i < 8; i++) tick(session);
+        }
+        else
+        {
+            Descendants(session).OfType<ScrollToggle>().Single().Checked = false;
+            host.Offset = offset;
             tick(session);
-            tick(session);
-            tick(session);
+            host.Offset = 2 * offset;
             tick(session);
         }
-        Check(host.Target.Steps == 2 && store.Count == 3 && store.FixedEdges == edges,
-            $"automatic capture confirms and uses all four edges: {store.Count} frames, {store.FixedEdges}");
+        var mode = automatic ? "Automatic" : "Manual";
+        Check(host.Target.Steps == (automatic ? 2 : 0) && store.Count == 3 && store.FixedEdges == edges,
+            $"{mode} capture confirms and uses all four edges: {store.Count} frames, {store.FixedEdges}");
+        Check(progress.Visible && progress.CapturedHeight == store.Height && progress.LatestHeight == offset &&
+            !progress.Bounds.IntersectsWith(region), $"{mode} capture updates its preview outside the capture region");
         using var result = store.Build();
         Check(result.Size == new Size(width, height + offset * 2), "fixed regions are kept once within the original width");
         for (var y = 0; y < result.Height; y++)
@@ -893,6 +1099,124 @@ internal static class Program
         using (var graphics = Graphics.FromImage(blankAfter)) graphics.Clear(Color.White);
         Check(StationaryEdges.Find(blankBefore, blankAfter, offset) == Padding.Empty,
             "flat blank space alone does not identify any fixed region");
+    }
+
+    private static void ScrollOverlayCapture()
+    {
+        var host = new PluginHostServices(new AppSettings(), (_, _) => { });
+        var workArea = Screen.PrimaryScreen!.WorkingArea;
+        using var background = new Form
+        {
+            StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
+            Bounds = Rectangle.Inflate(workArea, -16, -16), BackColor = Color.White,
+            ShowInTaskbar = false, TopMost = true
+        };
+        background.Show();
+        var selection = new Rectangle(background.Left + 16, background.Top + background.Height / 2, 260, 128);
+        using var toolbar = new ScrollUiPreview(host, selection);
+        toolbar.Location = new Point(selection.Left, selection.Top - toolbar.Height - 8);
+        _ = toolbar.Handle;
+        toolbar.Location = new Point(selection.Left, selection.Top - toolbar.Height - 8);
+        using var outline = new CaptureOutline(selection, Color.Blue);
+        using var progress = new ScrollProgressPreview(host)
+        {
+            Bounds = new Rectangle(selection.Right + 9, selection.Top, 194, 142)
+        };
+        Check(background.Bounds.Contains(selection) && background.Bounds.Contains(toolbar.Bounds) &&
+            background.Bounds.Contains(outline.Bounds) && background.Bounds.Contains(progress.Bounds),
+            "the live capture fixture fits on the current display");
+        using var expected = ReadPixels();
+        Check(expected.GetPixel(0, 0).ToArgb() == Color.White.ToArgb() &&
+            expected.GetPixel(selection.Width - 1, selection.Height - 1).ToArgb() == Color.White.ToArgb(),
+            "the test background is visible to the plugin screen grab");
+
+        toolbar.Show(background);
+        toolbar.Location = new Point(selection.Left, selection.Top - toolbar.Height - 8);
+        outline.Show(toolbar);
+        progress.Show(toolbar);
+        Check(!toolbar.Bounds.IntersectsWith(selection) && !progress.Bounds.IntersectsWith(selection),
+            "the control panel and progress window remain outside the selection at native DPI");
+        using var actual = ReadPixels();
+        var differences = CountDifferences(expected, actual);
+        Check(differences == 0, $"visible capture windows leave all selection pixels intact ({differences} changed)");
+
+        using (AppTheme.Override(!AppTheme.Current.Dark))
+        {
+            using var afterThemeChange = ReadPixels();
+            differences = CountDifferences(expected, afterThemeChange);
+            Check(differences == 0, $"reapplying the host theme leaves all selection pixels intact ({differences} changed)");
+        }
+
+        Bitmap ReadPixels()
+        {
+            Application.DoEvents();
+            Check(DwmFlush() == 0, "DWM has presented the current test windows");
+            return host.CaptureRegion(selection);
+        }
+
+        static int CountDifferences(Bitmap reference, Bitmap capture)
+        {
+            var different = 0;
+            for (var y = 0; y < reference.Height; y++)
+            for (var x = 0; x < reference.Width; x++)
+                if (reference.GetPixel(x, y).ToArgb() != capture.GetPixel(x, y).ToArgb()) different++;
+            return different;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+
+
+    private static void ProgressPreviewPaint()
+    {
+        var artifacts = Path.Combine(Path.GetDirectoryName(ScrollPluginRoot())!, "scroll-ui-checks");
+        Directory.CreateDirectory(artifacts);
+        var host = new PluginHostServices(new AppSettings { DisplayLanguage = "zh-CN" }, (_, _) => { });
+        using var theme = AppTheme.Override(false);
+        using var first = new Bitmap(270, 580);
+        using (var graphics = Graphics.FromImage(first))
+        {
+            graphics.Clear(Color.FromArgb(232, 239, 247));
+            using var font = new Font("Microsoft YaHei UI", 18, FontStyle.Bold);
+            using var body = new Font("Microsoft YaHei UI", 12);
+            graphics.DrawString("第一屏", font, Brushes.Black, 20, 95);
+            graphics.DrawString("截图选区内的内容", body, Brushes.Black, 20, 150);
+        }
+        using var next = new Bitmap(270, 580);
+        using (var graphics = Graphics.FromImage(next))
+        {
+            graphics.Clear(Color.White);
+            using var background = new SolidBrush(Color.FromArgb(232, 243, 238));
+            graphics.FillRectangle(background, 0, 355, next.Width, 200);
+            using var font = new Font("Microsoft YaHei UI", 18, FontStyle.Bold);
+            using var body = new Font("Microsoft YaHei UI", 12);
+            graphics.DrawString("最新拼接内容", font, Brushes.Black, 20, 400);
+            graphics.DrawString("选区向下滚动后新增的一段", body, Brushes.Black, 20, 456);
+            graphics.FillRectangle(Brushes.SlateGray, 0, 555, next.Width, 25);
+        }
+
+        using var store = new ScrollImageStore(first);
+        using var preview = new ScrollProgressPreview(host) { Location = new(-20000, -20000) };
+        _ = preview.Handle;
+        var scale = preview.DeviceDpi / 96f;
+        int Px(int value) => (int)Math.Round(value * scale);
+        preview.ClientSize = new Size(Px(194), Px(410));
+        preview.UpdateImage(store, first);
+        Check(store.Append(next, new FrameSample(next), 200, new Padding(0, 0, 0, 25)), "paint fixture appends new content with a fixed footer");
+        preview.UpdateImage(store, next);
+        Check(preview.ShowsTail && preview.CapturedHeight == 780 && preview.LatestHeight == 200,
+            "the progress window follows the tail if the entire capture exceeds its viewport");
+        using var bitmap = new Bitmap(preview.Width, preview.Height);
+        preview.DrawToBitmap(bitmap, preview.ClientRectangle);
+        var accent = ScrollPalette.For(preview).Accent;
+        var markX = preview.ClientSize.Width / 2;
+        var footerY = preview.ClientSize.Height - Px(65) + Px(36) - Px(4);
+        var joinY = footerY + Px(4) - (int)Math.Round(25 * (preview.ClientSize.Width - Px(18)) / 270f) - 1;
+        Check(bitmap.GetPixel(markX, footerY).ToArgb() == Color.SlateGray.ToArgb(), "the live preview displays the most recent footer once at the end");
+        Check(Enumerable.Range(joinY - 2, 5).Any(y => bitmap.GetPixel(markX, y).ToArgb() == accent.ToArgb()),
+            "the latest content boundary is painted above the fixed footer");
+        bitmap.Save(Path.Combine(artifacts, "scroll-progress-zh-CN.png"));
     }
 
     private static void PreviewForeground()
@@ -1063,7 +1387,8 @@ internal static class Program
         finally { SnipLite.Localization.LanguageService.Configure(originalLanguage); }
     }
 
-    private sealed class ScrollUiPreview(IPluginHost host) : ScrollCaptureForm(host, new Rectangle(100, 100, 500, 400), CancellationToken.None)
+    private sealed class ScrollUiPreview(IPluginHost host, Rectangle? region = null, IScrollTarget? target = null)
+        : ScrollCaptureForm(host, region ?? new Rectangle(100, 100, 500, 400), CancellationToken.None, target)
     {
         // Establish real native child visibility for rendering without starting capture or scrolling.
         protected override void OnShown(EventArgs e) { }
@@ -1722,11 +2047,13 @@ internal static class Program
         public string Language => "en-US";
         public List<string> Messages { get; } = new();
         public int Previews;
+        public Rectangle Selection = new(0, 0, 64, 100);
+        public Action<Form>? OnStyleWindow;
         public Bitmap CaptureRegion(Rectangle bounds) => new(bounds.Width, bounds.Height);
-        public Task<Rectangle?> SelectRegionAsync(CancellationToken token) => Task.FromResult<Rectangle?>(new Rectangle(0, 0, 64, 100));
+        public Task<Rectangle?> SelectRegionAsync(CancellationToken token) => Task.FromResult<Rectangle?>(Selection);
         public Task<PluginImage?> SelectImageAsync(CancellationToken token) => Task.FromResult<PluginImage?>(new(new Bitmap(64, 100)));
         public Task PreviewImageAsync(PluginImage image, CancellationToken token) { Previews++; return Task.CompletedTask; }
-        public void StyleWindow(Form form) { }
+        public void StyleWindow(Form form) => OnStyleWindow?.Invoke(form);
         public void Log(string message, Exception? exception = null) { Messages.Add(message); }
     }
 }

@@ -13,9 +13,7 @@ internal sealed class PluginRegionForm : Form
     {
         Text = PluginUi.Text("Select capture region", "选择截图区域", "選擇截圖區域");
         var desktop = SystemInformation.VirtualScreen;
-        _desktop = new Bitmap(desktop.Width, desktop.Height, PixelFormat.Format32bppPArgb);
-        try { using var g = Graphics.FromImage(_desktop); g.CopyFromScreen(desktop.Location, Point.Empty, desktop.Size); }
-        catch { _desktop.Dispose(); throw; }
+        _desktop = ScreenCapture.Capture(desktop, PixelFormat.Format32bppPArgb);
         FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual; Bounds = desktop;
         AutoScaleMode = AutoScaleMode.None; TopMost = true; DoubleBuffered = true; KeyPreview = true; Cursor = Cursors.Cross;

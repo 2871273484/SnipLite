@@ -63,12 +63,12 @@ Windows SDK / WinRT 是调用系统 API 的桥梁，不是第二份 Paddle 模�
 | --- | --- | --- |
 | `src/SnipLite/Services.cs` | 选择增强 OCR 或 Windows OCR，增强异常时回退 | 统一识别入口与错误处理 |
 | `src/SnipLite/SimdOcr.cs` | 延迟加载增强模型，串行化推理，输出字符坐标 | 保留核心识别流程 |
-| `src/SnipLite/CaptureForm.cs` | 截图划词识别、悬停自动选区 | 改 OCR 调用与 UIA 后端 |
-| `src/SnipLite/CaptureTranslation.cs` | OCR 后按文字块翻译 | 使用同一个增强 OCR 入口 |
+| `src/SnipLite/Capture/CaptureForm.Recognition.cs`、`src/SnipLite/Capture/CaptureForm.cs` | 截图划词识别、悬停自动选区 | 改 OCR 调用与 UIA 后端 |
+| `src/SnipLite/Capture/CaptureTranslation.cs` | OCR 后按文字块翻译 | 使用同一个增强 OCR 入口 |
 | `src/SnipLite/PinForm.cs` | 贴图文字识别并复制 | 改入口并区分空结果与识别失败 |
 | `src/SnipLite/TrayContext.cs` | 启动时按设置预热 Windows OCR | 删除无效预热 |
 | `src/SnipLite/PreferencesPages.cs` | 显示引擎和系统语言选择 | 收敛为本地中英自动识别说明 |
-| `src/SnipLite/DesktopTargets.cs` | Win32 + MSAA + 托管 UI Automation | 保留前两者，替换托管 UIA |
+| `src/SnipLite/Capture/DesktopTargets.cs` | Win32 + MSAA + 托管 UI Automation | 保留前两者，替换托管 UIA |
 | `src/SnipLite/SnipLite.csproj` | 同时启用 WinForms、WPF 和 Windows SDK 投影 | 分阶段调整引用与发布 |
 
 ### 2.3 衡量方法

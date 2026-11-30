@@ -60,14 +60,7 @@ internal sealed class PluginHostServices(AppSettings settings, Action<PluginImag
     {
         if (physicalBounds.Width < 32 || physicalBounds.Height < 32 || (long)physicalBounds.Width * physicalBounds.Height > 16_000_000 ||
             !SystemInformation.VirtualScreen.Contains(physicalBounds)) throw new ArgumentOutOfRangeException(nameof(physicalBounds), "Capture region must fit on the desktop and within 16 megapixels.");
-        var bitmap = new Bitmap(physicalBounds.Width, physicalBounds.Height, PixelFormat.Format32bppArgb);
-        try
-        {
-            using var graphics = Graphics.FromImage(bitmap);
-            graphics.CopyFromScreen(physicalBounds.Location, Point.Empty, physicalBounds.Size, CopyPixelOperation.SourceCopy);
-            return bitmap;
-        }
-        catch { bitmap.Dispose(); throw; }
+        return ScreenCapture.Capture(physicalBounds, PixelFormat.Format32bppArgb);
     }
 
     public Task PreviewImageAsync(PluginImage image, CancellationToken cancellationToken)
