@@ -10,17 +10,11 @@ internal static class FluentSettingsLayout
         int Px(int value) => (int)Math.Round(value * scale);
         var palette = AppTheme.Current;
         if (selected || hovered)
-        {
-            using var shape = FluentDrawing.Rounded(bounds, Px(5));
-            using var fill = new SolidBrush(selected ? palette.Card : palette.Hover);
-            graphics.FillPath(fill, shape);
-        }
+            FluentDrawing.Surface(graphics, bounds, Px(5), selected ? palette.Card : palette.Hover);
         if (selected)
         {
-            using var indicator = new SolidBrush(palette.Accent);
-            using var shape = FluentDrawing.Rounded(
-                new Rectangle(bounds.Left, bounds.Top + Px(10), Px(3), bounds.Height - Px(20)), Px(2));
-            graphics.FillPath(indicator, shape);
+            var indicator = new Rectangle(bounds.Left, bounds.Top + Px(10), Px(3), bounds.Height - Px(20));
+            FluentDrawing.Surface(graphics, indicator, Px(2), palette.Accent);
         }
         FluentIcons.Draw(graphics, icon, new Rectangle(bounds.X + Px(12), bounds.Y + Px(8), Px(20), Px(20)), palette.Text);
         TextRenderer.DrawText(graphics, title, font,

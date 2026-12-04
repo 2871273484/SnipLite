@@ -1,5 +1,3 @@
-using System.Drawing.Drawing2D;
-
 namespace SnipLite;
 
 /// <summary>A complete, selectable result. Copy is always an explicit action.</summary>
@@ -13,7 +11,7 @@ internal sealed class RecognitionResultForm : Form
     private readonly Button _copy;
     private readonly Button _close;
     private readonly Panel _header;
-    private readonly Panel _card;
+    private readonly FluentCard _card;
     private readonly Label _title;
     private readonly Label _subtitle;
     private readonly Label _kind;
@@ -46,14 +44,7 @@ internal sealed class RecognitionResultForm : Form
         _subtitle = new Label { Text = UiText.T("二维码 / 条码内容"), ForeColor = Muted };
         _header.Controls.AddRange(new Control[] { _icon, _title, _subtitle });
 
-        _card = new Panel { BackColor = Color.FromArgb(247, 249, 252) };
-        _card.Paint += (_, e) =>
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var border = new Pen(AppTheme.Current.Border);
-            using var path = FluentDrawing.Rounded(new RectangleF(.5f, .5f, _card.Width - 1, _card.Height - 1), Px(8));
-            e.Graphics.DrawPath(border, path);
-        };
+        _card = new FluentCard();
         _kind = new Label { Text = isLink ? UiText.T("链接") : UiText.T("文本内容"), ForeColor = Muted };
         _count = new Label { Text = Localization.LanguageService.Format("{0:N0} 字符", new System.Globalization.StringInfo(result).LengthInTextElements), ForeColor = Muted, TextAlign = ContentAlignment.TopRight };
         _content = new TextBox

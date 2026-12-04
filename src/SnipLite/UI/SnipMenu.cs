@@ -27,10 +27,8 @@ internal sealed class SnipMenuRenderer : ToolStripProfessionalRenderer
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var background = new SolidBrush(Back)) g.FillRectangle(background, new Rectangle(Point.Empty, e.Item.Size));
         if (e.Item.Selected && e.Item.Enabled)
-        {
-            using var path = FluentDrawing.Rounded(new RectangleF(2, 1, e.Item.Width - 4, e.Item.Height - 2), 5 * (e.ToolStrip?.DeviceDpi ?? 96) / 96f);
-            using var brush = new SolidBrush(Hover); g.FillPath(brush, path);
-        }
+            FluentDrawing.Surface(g, new RectangleF(2, 1, e.Item.Width - 4, e.Item.Height - 2),
+                5 * (e.ToolStrip?.DeviceDpi ?? 96) / 96f, Hover);
         if (e.Item is ToolStripMenuItem { Checked: false, Tag: Image image })
         {
             var size = 16 * (e.ToolStrip?.DeviceDpi ?? 96) / 96f;
@@ -84,12 +82,9 @@ internal sealed class SnipMenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
     {
-        using var pen = new Pen(AppTheme.Current.Border, 1f);
         var bounds = new Rectangle(Point.Empty, e.ToolStrip.Size);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var radius = RoundedEdges ? 7 : PopupRadius(e.ToolStrip);
-        using var path = FluentDrawing.Rounded(new RectangleF(.5f, .5f, bounds.Width - 1, bounds.Height - 1), radius);
-        e.Graphics.DrawPath(pen, path);
+        FluentDrawing.Surface(e.Graphics, bounds, radius, fill: null, border: AppTheme.Current.Border);
     }
 
     protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
@@ -141,11 +136,7 @@ internal static class SnipMenu
         if (roundedPopup)
         {
             // Clip the popup window itself so all four corners show the surface behind it.
-            void UpdateRegion()
-            {
-                using var path = FluentDrawing.Rounded(menu.ClientRectangle, SnipMenuRenderer.PopupRadius(menu));
-                menu.Region = new Region(path);
-            }
+            void UpdateRegion() => FluentDrawing.ClipToRoundedBounds(menu, SnipMenuRenderer.PopupRadius(menu));
             menu.SizeChanged += (_, _) => UpdateRegion();
             menu.Opened += (_, _) => UpdateRegion();
         }

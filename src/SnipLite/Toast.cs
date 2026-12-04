@@ -85,9 +85,7 @@ internal sealed class Toast : Form
 
     private void UpdateShape()
     {
-        if (Width < 2 || Height < 2) return;
-        using var path = FluentDrawing.Rounded(new RectangleF(0, 0, Width, Height), 12);
-        Region = new Region(path);
+        FluentDrawing.ClipToRoundedBounds(this, 12);
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -99,12 +97,8 @@ internal sealed class Toast : Form
     {
         var palette = AppTheme.Current;
         var g = e.Graphics;
+        FluentDrawing.Surface(g, ClientRectangle, 12, palette.Card, palette.Border);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = FluentDrawing.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), 12);
-        using var fill = new SolidBrush(palette.Card);
-        using var border = new Pen(palette.Border);
-        g.FillPath(fill, path);
-        g.DrawPath(border, path);
 
         var icon = new Rectangle(14, (Height - 28) / 2, 28, 28);
         var color = _error ? Color.FromArgb(210, 72, 72) : AppTheme.AdaptAccent(palette.Accent);

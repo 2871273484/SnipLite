@@ -78,13 +78,13 @@ internal static class AppTheme
         if (!swatch) control.ForeColor = p.Text;
         if (!swatch) control.BackColor = control switch
         {
-            FluentSettingRow => p.Card,
+            FluentCard => p.Card,
             FluentInputFrame => p.Field,
             TextBoxBase or UpDownBase => p.Field,
             Button => p.Field,
             Label => Color.Transparent,
             _ when control.Parent is FluentInputFrame => p.Field,
-            _ when control.Parent is FluentSettingRow or TableLayoutPanel { Parent: FluentSettingRow } => p.Card,
+            _ when control.Parent is FluentCard or TableLayoutPanel { Parent: FluentCard } => p.Card,
             _ => p.Window
         };
         if (control is LinkLabel link) link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor = p.Accent;

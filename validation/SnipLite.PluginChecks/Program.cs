@@ -25,6 +25,19 @@ internal static class Program
         if (args.Contains("--demo")) { Application.Run(new ScrollDemo()); return 0; }
         try
         {
+            if (args.Contains("--translation-panel"))
+            {
+                TranslationPanelCorners();
+                RecognitionCardCorners();
+                Console.WriteLine($"PASS: {_checks} rounded surface checks.");
+                return 0;
+            }
+            if (args.Contains("--recognition-status"))
+            {
+                RecognitionStatusWidth();
+                Console.WriteLine($"PASS: {_checks} recognition status checks.");
+                return 0;
+            }
             if (args.Contains("--pin-desktop"))
             {
                 PinDesktopChecks();
@@ -69,9 +82,108 @@ internal static class Program
             TextCaret();
             PreferencesIntegration();
             PinDesktopChecks();
+            TranslationPanelCorners();
+            RecognitionCardCorners();
+            RecognitionStatusWidth();
             Console.WriteLine($"PASS: {_checks} plugin and scrolling-capture checks."); return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static void RecognitionStatusWidth()
+    {
+        var selection = new Rectangle(120, 90, 600, 300);
+        var screen = new Size(1600, 900);
+        foreach (var scale in new[] { 1f, 1.25f, 1.5f })
+        {
+            using var translation = new TranslationPanel(scale, "en", "zh-CN");
+            var gap = (int)Math.Round(4 * scale);
+            var bar = new AnnotationBar { Tool = ToolKind.Rectangle, Scale = scale, Status = "No QR code found" };
+            bar.Layout(selection, screen);
+            var shortMessage = bar.MessageBounds;
+            Check(bar.OptionsBounds.Top - bar.MainBounds.Bottom == gap &&
+                shortMessage.Top - bar.OptionsBounds.Bottom == gap,
+                "the annotation options and QR hint have matching gaps between rows");
+            Check(shortMessage.Height == translation.Height && bar.OptionsBounds.Height == translation.Height,
+                "QR and annotation options rows match the translation panel height");
+            Check(shortMessage.Width < bar.MainBounds.Width && shortMessage.Left == bar.MainBounds.Left,
+                "a short QR hint fits its text and aligns with the toolbar");
+            bar.Status = "No QR code or barcode found. Adjust the selection and try again.";
+            bar.Layout(selection, screen);
+            Check(bar.MessageBounds.Width > shortMessage.Width && bar.MessageBounds.Width < bar.MainBounds.Width,
+                "a longer QR hint grows without filling the toolbar");
+
+            bar.Status = "https://example.test";
+            bar.ResultCopyVisible = true;
+            bar.Layout(selection, screen);
+            var copy = bar.ItemBounds("resultcopy");
+            Check(!copy.IsEmpty && bar.MessageBounds.Contains(copy) && bar.MessageBounds.Width < bar.MainBounds.Width,
+                "a compact QR result keeps its copy button inside");
+
+            var ocr = new AnnotationBar { Scale = scale, OcrMode = true, OcrCopyVisible = true, Status = "Select text to copy" };
+            ocr.Layout(selection, screen);
+            var ocrCopy = ocr.ItemBounds("ocrtextcopy");
+            Check(ocr.MessageBounds.Height == translation.Height && ocr.MessageBounds.Top - ocr.MainBounds.Bottom == gap,
+                "the OCR hint matches the translation panel height and spacing");
+            Check(!ocrCopy.IsEmpty && ocrCopy.Height == copy.Height &&
+                ocrCopy.Top - ocr.MessageBounds.Top == copy.Top - bar.MessageBounds.Top,
+                "the OCR and QR copy buttons match in height and vertical alignment");
+
+            bar.Status = new string('W', 1024);
+            var narrowScreen = new Size(420, 900);
+            bar.Layout(selection, narrowScreen);
+            Check(bar.MessageBounds.Right <= narrowScreen.Width - 2 &&
+                bar.MessageBounds.Contains(bar.ItemBounds("resultcopy")),
+                "long QR results stay within the viewport and keep the copy action");
+        }
+    }
+
+    private static void TranslationPanelCorners()
+    {
+        foreach (var dark in new[] { false, true })
+        foreach (var scale in new[] { 1f, 1.5f })
+        {
+            using var theme = AppTheme.Override(dark);
+            var backdrop = Color.FromArgb(91, 120, 156);
+            using var host = new Form { BackColor = Color.Black };
+            host.Paint += (_, e) => e.Graphics.Clear(backdrop);
+            using var panel = new TranslationPanel(scale, "en", "zh-CN") { Location = new Point(12, 12) };
+            host.ClientSize = new Size(panel.Width + 24, panel.Height + 24);
+            host.Controls.Add(panel);
+
+            foreach (var width in new[] { panel.Width, panel.Width - 72 })
+            {
+                panel.Width = width;
+                using var image = new Bitmap(panel.Width, panel.Height);
+                panel.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+                var corners = new[] { Point.Empty, new Point(image.Width - 1, 0),
+                    new Point(0, image.Height - 1), new Point(image.Width - 1, image.Height - 1) };
+                Check(corners.All(p => image.GetPixel(p.X, p.Y).ToArgb() == backdrop.ToArgb()),
+                    $"the screenshot shows through all translation panel corners (dark={dark}, scale={scale}, width={width})");
+                Check(image.GetPixel(image.Width / 2, image.Height - 3).ToArgb() == AppTheme.Current.Card.ToArgb(),
+                    "the translation panel still fills its interior with the toolbar surface color");
+            }
+        }
+    }
+
+    private static void RecognitionCardCorners()
+    {
+        foreach (var dark in new[] { false, true })
+        {
+            using var theme = AppTheme.Override(dark);
+            using var form = new RecognitionResultForm("https://example.test");
+            var text = Descendants(form).OfType<TextBox>().Single();
+            var card = text.Parent!;
+            using var image = new Bitmap(card.Width, card.Height);
+            card.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            Check(image.GetPixel(0, 0).ToArgb() == form.BackColor.ToArgb() &&
+                image.GetPixel(image.Width - 1, image.Height - 1).ToArgb() == form.BackColor.ToArgb(),
+                $"recognition card corners show the window background (dark={dark})");
+            Check(image.GetPixel(image.Width / 2, image.Height - 4).ToArgb() == AppTheme.Current.Card.ToArgb(),
+                "the recognition card keeps its surface color");
+            Check(text.ReadOnly && text.Text == "https://example.test" && text.BackColor.ToArgb() == AppTheme.Current.Card.ToArgb(),
+                "the recognition result remains selectable and visually integrated into the card");
+        }
     }
 
     private static void PinDesktopChecks()

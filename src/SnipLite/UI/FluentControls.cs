@@ -2,29 +2,6 @@ using System.Drawing.Drawing2D;
 
 namespace SnipLite;
 
-internal static class FluentDrawing
-{
-    public static void Toolbar(Graphics graphics, RectangleF rect, float scale)
-    {
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = Rounded(new RectangleF(rect.X + .5f, rect.Y + .5f, rect.Width - 1, rect.Height - 1), 8 * scale);
-        using var fill = new SolidBrush(AppTheme.Current.Card); graphics.FillPath(fill, path);
-        using var border = new Pen(AppTheme.Current.Border); graphics.DrawPath(border, path);
-    }
-
-    public static GraphicsPath Rounded(RectangleF rect, float radius)
-    {
-        var path = new GraphicsPath();
-        var d = Math.Max(1, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
-    }
-}
-
 /// <summary>Keeps native text editing and number validation inside a shared Fluent field.</summary>
 internal sealed class FluentInputFrame : UserControl
 {
@@ -101,10 +78,9 @@ internal sealed class FluentInputFrame : UserControl
     {
         var p = AppTheme.Current;
         e.Graphics.Clear(Parent?.BackColor ?? p.Card);
+        FluentDrawing.Surface(e.Graphics, ClientRectangle, Px(5), p.Field,
+            ContainsFocus ? p.Accent : _hover ? p.Muted : p.Border);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = FluentDrawing.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), Px(5));
-        using var fill = new SolidBrush(p.Field); e.Graphics.FillPath(fill, path);
-        using var edge = new Pen(ContainsFocus ? p.Accent : _hover ? p.Muted : p.Border); e.Graphics.DrawPath(edge, path);
         if (ContainsFocus)
         {
             using var accent = new Pen(p.Accent, Math.Max(1, Px(2)));
@@ -116,10 +92,7 @@ internal sealed class FluentInputFrame : UserControl
             var bounds = StepBounds(step);
             var enabled = Enabled && (step < 0 ? _number.Value > _number.Minimum : _number.Value < _number.Maximum);
             if (_hoverStep == step && enabled)
-            {
-                using var hoverPath = FluentDrawing.Rounded(bounds, Px(3));
-                using var hover = new SolidBrush(p.Hover); e.Graphics.FillPath(hover, hoverPath);
-            }
+                FluentDrawing.Surface(e.Graphics, bounds, Px(3), p.Hover);
             using var pen = new Pen(enabled ? p.Text : p.Disabled, Math.Max(1, DeviceDpi / 96f));
             var x = bounds.Left + bounds.Width / 2; var y = bounds.Top + bounds.Height / 2;
             e.Graphics.DrawLine(pen, x - Px(4), y, x + Px(4), y);
@@ -158,12 +131,9 @@ internal sealed class FluentButton : Button
     {
         var p = AppTheme.Current; var s = DeviceDpi / 96f; var g = e.Graphics;
         g.Clear(Parent?.BackColor ?? p.Window);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.Half;
         var surface = Selected ? p.AccentSoft : _hover ? p.Hover : BackColor;
-        using var path = FluentDrawing.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), 5 * s);
-        using var fill = new SolidBrush(surface); g.FillPath(fill, path);
-        using var edge = new Pen(Selected ? p.Accent : p.Border); g.DrawPath(edge, path);
+        FluentDrawing.Surface(g, ClientRectangle, 5 * s, surface, Selected ? p.Accent : p.Border);
         var text = Rectangle.Inflate(ClientRectangle, -(int)(9 * s), 0);
         if (DropDown) text.Width -= (int)(20 * s);
         var alignment = TextAlign == ContentAlignment.MiddleLeft ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter;
@@ -187,9 +157,8 @@ internal sealed class FluentToggle : CheckBox
         var p = AppTheme.Current; var s = DeviceDpi / 96f; var g = e.Graphics;
         g.Clear(Parent?.BackColor ?? p.Card); g.SmoothingMode = SmoothingMode.AntiAlias;
         var track = new RectangleF(Width - 39 * s, (Height - 20 * s) / 2, 36 * s, 20 * s);
-        using var path = FluentDrawing.Rounded(track, 10 * s);
-        using var fill = new SolidBrush(Checked ? p.Accent : p.Field); g.FillPath(fill, path);
-        using var edge = new Pen(Checked ? p.Accent : p.Muted); g.DrawPath(edge, path);
+        FluentDrawing.Surface(g, RectangleF.Inflate(track, .5f, .5f), 10 * s,
+            Checked ? p.Accent : p.Field, Checked ? p.Accent : p.Muted);
         using var knob = new SolidBrush(Checked ? p.OnAccent : p.Muted);
         g.FillEllipse(knob, track.X + (Checked ? 20 : 4) * s, track.Y + 4 * s, 12 * s, 12 * s);
         TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, Math.Max(0, Width - (int)(51 * s)), Height),
@@ -198,18 +167,27 @@ internal sealed class FluentToggle : CheckBox
     }
 }
 
-internal sealed class FluentSettingRow : Panel
+internal class FluentCard : Panel
 {
-    public FluentSettingRow() { DoubleBuffered = true; ResizeRedraw = true; BackColor = AppTheme.Current.Card; }
+    private readonly float _radius;
+
+    public FluentCard(float radius = 8)
+    {
+        _radius = radius;
+        DoubleBuffered = true;
+        ResizeRedraw = true;
+        BackColor = AppTheme.Current.Card;
+    }
+
     protected override void OnPaintBackground(PaintEventArgs e)
     {
-        var s = DeviceDpi / 96f; var p = AppTheme.Current;
-        e.Graphics.Clear(Parent?.BackColor ?? p.Window); e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = FluentDrawing.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), 7 * s);
-        using var fill = new SolidBrush(p.Card); e.Graphics.FillPath(fill, path);
-        using var border = new Pen(p.Border); e.Graphics.DrawPath(border, path);
+        var palette = AppTheme.Current;
+        e.Graphics.Clear(Parent?.BackColor ?? palette.Window);
+        FluentDrawing.Surface(e.Graphics, ClientRectangle, _radius * DeviceDpi / 96f, palette.Card, palette.Border);
     }
 }
+
+internal sealed class FluentSettingRow() : FluentCard(7) { }
 
 /// <summary>Native, keyboard-accessible buttons using the capture toolbar's shared surface and icons.</summary>
 internal sealed class FluentToolbar : FlowLayoutPanel
@@ -243,10 +221,8 @@ internal sealed class FluentToolbarButton : Button
         var background = Parent?.BackColor ?? p.Window;
         g.Clear(background); g.SmoothingMode = SmoothingMode.AntiAlias;
         if (Selected || _hover && Enabled)
-        {
-            using var path = FluentDrawing.Rounded(new RectangleF(2 * scale, 2 * scale, Width - 4 * scale, Height - 4 * scale), 5 * scale);
-            using var fill = new SolidBrush(Selected ? p.AccentSoft : p.Hover); g.FillPath(fill, path);
-        }
+            FluentDrawing.Surface(g, RectangleF.Inflate(ClientRectangle, -2 * scale, -2 * scale), 5 * scale,
+                Selected ? p.AccentSoft : p.Hover);
         var color = !Enabled ? p.Disabled : Selected ? p.Accent : p.Text;
         if (IconId.Length > 0)
             FluentIcons.Draw(g, IconId, new RectangleF((Width - 20 * scale) / 2, (Height - 20 * scale) / 2, 20 * scale, 20 * scale), color);

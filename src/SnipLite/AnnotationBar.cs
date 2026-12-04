@@ -50,7 +50,9 @@ internal sealed class AnnotationBar
 
     public const int Columns = 11;
 
-    private const int Button = 34;
+    internal const int RowButtonSize = 34;
+    internal const int SecondaryRowHeight = 44;
+    private const int SecondaryRowGap = 4;
     private const int Gap = 2;
     private const int Pad = 5;
     // Two colour rows fit the same 34 px content height as every editor.
@@ -81,6 +83,12 @@ internal sealed class AnnotationBar
     private Func<string>? _localizedStatus;
     public string Status { get => _localizedStatus?.Invoke() ?? _rawStatus; set { _localizedStatus = null; _rawStatus = value; } }
     public void SetStatus(Func<string> status) => _localizedStatus = status;
+    private string StatusLine => Status.Replace('\r', ' ').Replace('\n', ' ');
+    private const TextFormatFlags StatusTextFlags =
+        TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+    private Font CreateStatusFont() => new("Microsoft YaHei UI", 12f * Scale, GraphicsUnit.Pixel);
+    private string? StatusCopyAction => OcrMode && OcrCopyVisible ? "ocrtextcopy" : ResultCopyVisible ? "resultcopy" : null;
+
     private int ResultButtonWidth()
     {
         using var font = new Font("Microsoft YaHei UI", 11 * Scale, GraphicsUnit.Pixel);
@@ -128,6 +136,7 @@ internal sealed class AnnotationBar
     public Rectangle MainBounds => _main;
     public Rectangle OptionsBounds => _options;
     public Rectangle MessageBounds => _message;
+    internal int AttachedPanelTop => Bounds.Bottom + Px(SecondaryRowGap);
 
     public bool Visible => _items.Count > 0 || _message.Height > 0;
     internal IReadOnlyList<(Rectangle Rect, string Id)> Items => _items;
@@ -179,8 +188,10 @@ internal sealed class AnnotationBar
         _items.Clear();
         _dividers.Clear();
 
-        var button = Px(Button);
+        var button = Px(RowButtonSize);
         var gap = Px(Gap);
+        var rowGap = Px(SecondaryRowGap);
+        var rowHeight = Px(SecondaryRowHeight);
         var pad = Px(Pad);
         var swatch = Math.Min(Px(Swatch), button / 2);
         var group = Px(Group);
@@ -226,20 +237,19 @@ internal sealed class AnnotationBar
         // ---------------------------------------------------------- row 2
         if (showOptions)
         {
-            var oy = mainHeight + gap;
+            var oy = mainHeight > 0 ? mainHeight + rowGap : 0;
             var ox = pad;
-            var top = oy + pad;
             var contentHeight = Math.Max(button, gridHeight);
-            var optionsHeight = contentHeight + pad * 2;
+            var top = oy + (rowHeight - button) / 2;
 
             void Divider2()
             {
                 ox += group - gap;
-                _dividers.Add(new Rectangle(ox, top + pad, 1, contentHeight - pad * 2));
+                _dividers.Add(new Rectangle(ox, oy + (rowHeight - contentHeight) / 2 + pad, 1, contentHeight - pad * 2));
                 ox += group;
             }
 
-            void Option(string id, int w = Button)
+            void Option(string id, int w = RowButtonSize)
             {
                 Add(ox, top, Px(w), button, id);
                 ox += Px(w) + gap;
@@ -277,24 +287,24 @@ internal sealed class AnnotationBar
             {
                 Divider2();
 
-            Add(ox, oy + pad, gridHeight, gridHeight, "colorcur");
-            ox += gridHeight + gap * 2;
+                var gridTop = oy + (rowHeight - gridHeight) / 2;
+                Add(ox, gridTop, gridHeight, gridHeight, "colorcur");
+                ox += gridHeight + gap * 2;
 
-            var gridX = ox;
+                var gridX = ox;
+                for (var i = 0; i < Palette.Length; i++)
+                {
+                    var col = i % Columns;
+                    var row = i / Columns;
+                    Add(gridX + col * step, gridTop + row * step, swatch, swatch, "color" + i);
+                }
 
-            for (var i = 0; i < Palette.Length; i++)
-            {
-                var col = i % Columns;
-                var row = i / Columns;
-                Add(gridX + col * step, oy + pad + row * step, swatch, swatch, "color" + i);
+                ox = gridX + Columns * step;
             }
 
-            ox = gridX + Columns * step;
-            }
-
-            _options = new Rectangle(0, oy, ox + pad, optionsHeight);
+            _options = new Rectangle(0, oy, ox + pad, rowHeight);
             totalWidth = Math.Max(totalWidth, _options.Width);
-            totalHeight = oy + optionsHeight;
+            totalHeight = _options.Bottom;
         }
         else
         {
@@ -302,21 +312,33 @@ internal sealed class AnnotationBar
         }
 
         _message = Rectangle.Empty;
-        if (Status.Length > 0)
+        var status = StatusLine;
+        if (status.Length > 0)
         {
-            _message = new Rectangle(0, totalHeight - 1, mainWidth, Px(OcrMode ? 44 : 32));
-            var copyWidth = ResultButtonWidth();
-            if (ResultCopyVisible)
-                Add(_message.Right - copyWidth - Px(6), _message.Top + Px(4), copyWidth, _message.Height - Px(8), "resultcopy");
-            if (OcrMode && OcrCopyVisible)
-                Add(_message.Right - copyWidth - Px(6), _message.Top + Px(5), copyWidth, Px(34), "ocrtextcopy");
+            using var font = CreateStatusFont();
+            var maxWidth = Math.Max(1, Math.Min(mainWidth, screen.Width - Px(4)));
+            var copyAction = StatusCopyAction;
+            var copyInset = Px(6);
+            var textPadding = Px(10);
+            var copyWidth = copyAction is null ? 0 :
+                Math.Min(ResultButtonWidth(), Math.Max(0, maxWidth - textPadding - 2 * copyInset - 1));
+            var horizontalSpace = copyWidth > 0 ? textPadding + copyWidth + 2 * copyInset : 2 * textPadding;
+            var textWidth = TextRenderer.MeasureText(status, font, Size.Empty, StatusTextFlags).Width;
+            var messageTop = totalHeight > 0 ? totalHeight + rowGap : 0;
+            _message = new Rectangle(0, messageTop, Math.Min(maxWidth, textWidth + horizontalSpace), rowHeight);
+            if (copyAction is not null && copyWidth > 0)
+            {
+                var buttonInset = (rowHeight - button) / 2;
+                Add(_message.Right - copyWidth - copyInset, _message.Top + buttonInset,
+                    copyWidth, button, copyAction);
+            }
             totalWidth = Math.Max(totalWidth, _message.Width);
             totalHeight = _message.Bottom;
         }
 
         var left = selection.Left + (selection.Width - totalWidth) / 2;
         var topPos = selection.Bottom + (int)Math.Round(10 * Scale);
-        var placementHeight = totalHeight + (AttachedPanelHeight > 0 ? Px(4) + AttachedPanelHeight : 0);
+        var placementHeight = totalHeight + (AttachedPanelHeight > 0 ? rowGap + AttachedPanelHeight : 0);
 
         if (topPos + placementHeight > screen.Height - 2)
             topPos = selection.Top - placementHeight - (int)Math.Round(10 * Scale);
@@ -404,11 +426,12 @@ internal sealed class AnnotationBar
         if (_message.Height > 0)
         {
             DrawBar(g, _message);
-            using var font = new Font("Microsoft YaHei UI", 12f * Scale, GraphicsUnit.Pixel);
+            using var font = CreateStatusFont();
             var text = Rectangle.Inflate(_message, -Px(10), 0);
-            if (ResultCopyVisible || OcrMode && OcrCopyVisible) text.Width -= ResultButtonWidth() + Px(10);
-            TextRenderer.DrawText(g, Status.Replace("\r", " ").Replace("\n", " "), font, text, IconColor,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (StatusCopyAction is { } copyAction && ItemBounds(copyAction) is { Width: > 0 } copyButton)
+                text.Width = copyButton.Left - Px(6) - text.Left;
+            if (text.Width > 0)
+                TextRenderer.DrawText(g, StatusLine, font, text, IconColor, StatusTextFlags | TextFormatFlags.EndEllipsis);
         }
         foreach (var (rect, id) in _items)
         {
@@ -419,9 +442,7 @@ internal sealed class AnnotationBar
             }
             if (id is "resultcopy" or "ocrtextcopy")
             {
-                using var back = new SolidBrush(AppTheme.AdaptAccent(Accent));
-                using var path = FluentDrawing.Rounded(Rectangle.Inflate(rect, -Px(2), -Px(2)), Px(5));
-                g.FillPath(back, path);
+                FluentDrawing.Surface(g, Rectangle.Inflate(rect, -Px(2), -Px(2)), Px(5), AppTheme.AdaptAccent(Accent));
                 using var font = new Font("Microsoft YaHei UI", 11 * Scale, GraphicsUnit.Pixel);
                 TextRenderer.DrawText(g, ResultCopied ? UiText.T("已复制") : id == "ocrtextcopy" ? UiText.T("复制文字") : UiText.T("复制"), font, rect, AppTheme.Current.OnAccent,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
@@ -454,9 +475,7 @@ internal sealed class AnnotationBar
                     "fontsize" => FontSize.ToString("0.#"),
                     _ => ArrowStyle switch { ArrowStyle.Line => "―", ArrowStyle.Double => "↔", ArrowStyle.Open => "➝", ArrowStyle.Outline => "⇨", _ => "➜" }
                 };
-                using var border = new Pen(Divider);
-                using var field = FluentDrawing.Rounded(Rectangle.Inflate(rect, -1, -1), Px(4));
-                g.DrawPath(border, field);
+                FluentDrawing.Surface(g, RectangleF.Inflate(rect, -.5f, -.5f), Px(4), fill: null, border: Divider);
                 using var font = new Font("Microsoft YaHei UI", 12 * Scale, GraphicsUnit.Pixel);
                 var textRect = Rectangle.Inflate(rect, -Px(6), 0);
                 textRect.Width -= Px(12);
@@ -500,9 +519,7 @@ internal sealed class AnnotationBar
             if (active)
             {
                 var selected = Rectangle.Inflate(rect, -Px(2), -Px(2));
-                using var fill = new SolidBrush(AppTheme.Current.AccentSoft);
-                using var path = FluentDrawing.Rounded(selected, Px(5));
-                g.FillPath(fill, path);
+                FluentDrawing.Surface(g, selected, Px(5), AppTheme.Current.AccentSoft);
                 using var indicator = new Pen(AppTheme.AdaptAccent(Accent), Math.Max(2, 2 * Scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
                 g.DrawLine(indicator, rect.Left + rect.Width / 2f - Px(5), selected.Bottom - Px(1), rect.Left + rect.Width / 2f + Px(5), selected.Bottom - Px(1));
             }
@@ -718,7 +735,7 @@ internal sealed class AnnotationBar
                 break;
 
             case "rect":
-                using (var path = Rounded(
+                using (var path = FluentDrawing.Rounded(
                            new Rectangle((int)(cx - 7 * s), (int)(cy - 5.5f * s), (int)(14 * s), (int)(11 * s)),
                            Math.Max(2, (int)(2 * s))))
                     g.DrawPath(pen, path);
@@ -832,7 +849,7 @@ internal sealed class AnnotationBar
                 break;
 
             case "save":
-                using (var path = Rounded(
+                using (var path = FluentDrawing.Rounded(
                            new Rectangle((int)(cx - 7 * s), (int)(cy - 7 * s), (int)(14 * s), (int)(14 * s)),
                            Math.Max(2, (int)(2 * s))))
                     g.DrawPath(pen, path);
@@ -879,24 +896,4 @@ internal sealed class AnnotationBar
         }
     }
 
-    private static GraphicsPath Rounded(Rectangle rect, int radius)
-    {
-        var path = new GraphicsPath();
-
-        if (radius <= 0)
-        {
-            path.AddRectangle(rect);
-            return path;
-        }
-
-        var d = radius * 2;
-
-        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
-        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
-        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-
-        return path;
-    }
 }

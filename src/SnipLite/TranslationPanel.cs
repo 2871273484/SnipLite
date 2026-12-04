@@ -41,7 +41,8 @@ internal sealed class TranslationPanel : UserControl
     public TranslationPanel(float scale, string source, string target, Color? accent = null, TranslationProviderKind provider = TranslationProviderKind.Google)
     {
         _scale = scale; _accent = accent ?? AnnotationBar.DefaultAccent;
-        AutoScaleMode = AutoScaleMode.None; BackColor = Surface; ForeColor = Ink;
+        SetStyle(ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+        AutoScaleMode = AutoScaleMode.None; BackColor = Color.Transparent; ForeColor = Ink;
         Cursor = Cursors.Default; DoubleBuffered = true;
         _contentFont = new Font("Microsoft YaHei UI", 12 * scale, GraphicsUnit.Pixel);
         _smallFont = new Font("Microsoft YaHei UI", 11 * scale, GraphicsUnit.Pixel);
@@ -58,9 +59,9 @@ internal sealed class TranslationPanel : UserControl
         _tips.SetToolTip(_retry, UiText.T("重新翻译"));
         _providerButton = MakeDropdown("翻译服务", ShowProviders);
         _tips.SetToolTip(_providerButton, UiText.T("切换本次截图的翻译服务"));
-        _status = new Label { ForeColor = AppTheme.Current.Muted, Font = _smallFont, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+        _status = new Label { BackColor = Surface, ForeColor = AppTheme.Current.Muted, Font = _smallFont, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
         Controls.Add(_status);
-        Width = Px(680); Height = Px(44);
+        Width = Px(680); Height = Px(AnnotationBar.SecondaryRowHeight);
         SetProvider(provider); SetBusy(() => UiText.T("正在识别…"));
         AppTheme.Changed += ApplyTheme;
         Localization.LanguageService.Changed += RefreshLanguage;
@@ -83,7 +84,7 @@ internal sealed class TranslationPanel : UserControl
     private void ApplyTheme()
     {
         if (IsDisposed) return;
-        BackColor = Surface; ForeColor = Ink;
+        ForeColor = Ink;
         foreach (var button in Controls.OfType<Button>())
         {
             button.BackColor = Surface; button.ForeColor = Ink;
@@ -92,6 +93,7 @@ internal sealed class TranslationPanel : UserControl
             button.FlatAppearance.MouseDownBackColor = AppTheme.Current.AccentSoft;
             button.Invalidate();
         }
+        _status.BackColor = Surface;
         _status.ForeColor = AppTheme.Current.Muted;
         RefreshView(); Invalidate();
     }
@@ -154,7 +156,8 @@ internal sealed class TranslationPanel : UserControl
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e); if (_status is null) return;
-        var x = Px(5); var y = Px(5); var button = Px(34); var gap = Px(2);
+        var button = Px(AnnotationBar.RowButtonSize);
+        var x = Px(5); var y = (Height - button) / 2; var gap = Px(2);
         var dropdownWidth = Math.Clamp((Width - x * 2 - button * 4 - gap * 4 - Px(26) - Px(84)) / 3, 1, Px(120));
         _source.SetBounds(x, y, dropdownWidth, button); x = _source.Right + gap;
         _swap.SetBounds(x, y, button, button); x = _swap.Right + gap;
@@ -167,13 +170,15 @@ internal sealed class TranslationPanel : UserControl
         _status.SetBounds(x, y, Math.Max(1, _retry.Left - x - Px(6)), button);
     }
 
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        base.OnPaintBackground(e);
+        FluentDrawing.Toolbar(e.Graphics, ClientRectangle, _scale);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var border = new Pen(AppTheme.Current.Border);
-        using var path = FluentDrawing.Rounded(new RectangleF(.5f, .5f, Width - 1, Height - 1), Px(8));
-        e.Graphics.DrawPath(border, path);
         using var divider = new Pen(AppTheme.Current.Border);
         e.Graphics.DrawLine(divider, _view.Right + Px(5), Px(10), _view.Right + Px(5), Height - Px(10));
     }
@@ -263,7 +268,7 @@ internal sealed class TranslationPanel : UserControl
 
     internal void ShowLanguages(bool source)
     {
-        var menu = SnipMenu.Create();
+        var menu = SnipMenu.Create(roundedPopup: true);
         foreach (var language in TranslationLanguages.All.Where(l => (source && AllowAutoSource) || l.Code != "auto"))
         {
             menu.Items.Add(SnipMenu.Item(language.Name, () => SelectLanguage(source, language.Code),
@@ -282,7 +287,7 @@ internal sealed class TranslationPanel : UserControl
 
     private void ShowProviders()
     {
-        var menu = SnipMenu.Create();
+        var menu = SnipMenu.Create(roundedPopup: true);
         foreach (var (kind, label) in TranslationProviders.Choices)
             menu.Items.Add(SnipMenu.Item(label, () => ProviderRequested?.Invoke(kind), check: Provider == kind));
         OpenDropdown(_providerButton, menu);

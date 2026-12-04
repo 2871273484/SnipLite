@@ -177,8 +177,7 @@ internal sealed partial class CaptureForm
     private void LayoutTranslationPanel()
     {
         if (!TranslationVisible) return;
-        var toolbarBottom = _bar.Bounds.Bottom;
-        var bounds = new Rectangle(_bar.MainBounds.Left, toolbarBottom + (int)Math.Round(4 * Ui), _bar.MainBounds.Width, _translationPanel!.Height);
+        var bounds = new Rectangle(_bar.MainBounds.Left, _bar.AttachedPanelTop, _bar.MainBounds.Width, _translationPanel!.Height);
         if (_translationPanel.Bounds != bounds) _translationPanel.Bounds = bounds;
     }
 

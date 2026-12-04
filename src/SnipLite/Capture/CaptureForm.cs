@@ -328,8 +328,7 @@ internal sealed partial class CaptureForm : Form
             {
                 var hint = UiText.T("拖动框选 / 单击窗口 · 右键取消 · Alt 放大镜");
                 var box = new Rectangle((int)(20 * Ui), _virtual.Height - (int)(42 * Ui), (int)(600 * Ui), (int)(28 * Ui));
-                using var back = new SolidBrush(AppTheme.Current.Card);
-                using var hintPath = FluentDrawing.Rounded(box, 6 * Ui); g.FillPath(back, hintPath);
+                FluentDrawing.Surface(g, box, 6 * Ui, AppTheme.Current.Card);
                 TextRenderer.DrawText(g, hint, Font, box, AppTheme.Current.Text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
         }
@@ -368,12 +367,8 @@ internal sealed partial class CaptureForm : Form
             size.Width + 2 * padding, size.Height + padding);
         if (box.Bottom > ClientSize.Height) box.Y = sample.Top - box.Height - 6 * Ui;
         box.X = Math.Clamp(box.X, 0, Math.Max(0, ClientSize.Width - box.Width));
-        using var badge = FluentDrawing.Rounded(box, 5 * Ui);
-        using var back = new SolidBrush(AppTheme.Current.Card);
-        using var border = new Pen(AppTheme.Current.Border);
         using var text = new SolidBrush(AppTheme.Current.Text);
-        g.FillPath(back, badge);
-        g.DrawPath(border, badge);
+        FluentDrawing.Surface(g, box, 5 * Ui, AppTheme.Current.Card, AppTheme.Current.Border);
         g.DrawString(label, _badgeFont, text, box.Left + padding, box.Top + padding / 2);
         g.Restore(state);
     }
@@ -431,12 +426,9 @@ internal sealed partial class CaptureForm : Form
             : new Rectangle(_initialSizeViewport.Left + gap, _initialSizeViewport.Top + gap, badgeSize.Width, badgeSize.Height);
         if (!_dragging) _selectionSizeBadge = box;
 
-        using var back = new SolidBrush(AppTheme.Current.Card);
         using var text = new SolidBrush(AppTheme.Current.Text);
-        using var badge = FluentDrawing.Rounded(box, 6 * Ui);
-        g.FillPath(back, badge);
-        using var border = new Pen(SelectionSizeHit(_cursor) ? _settings.Accent : AppTheme.Current.Border);
-        g.DrawPath(border, badge);
+        var border = SelectionSizeHit(_cursor) ? _settings.Accent : AppTheme.Current.Border;
+        FluentDrawing.Surface(g, box, 6 * Ui, AppTheme.Current.Card, border);
         g.DrawString(label, _badgeFont, text, box.X + padding, box.Y + padding / 2);
     }
 
@@ -516,10 +508,8 @@ internal sealed partial class CaptureForm : Form
         var info = $"{CoordinateText()}\n{ColorValue(pixel)}" + (_settings.MagnifierHints ? UiText.T("\nC 复制颜色 · Shift 切换 RGB / HEX") + (_settings.CopyCoordinatesHotkey == Keys.None ? "" : Localization.LanguageService.Format("\n{0} 复制坐标", HotkeyDefinitions.Format(_settings.CopyCoordinatesHotkey))) : "");
         var labelSize = g.MeasureString(info, _badgeFont);
         var label = new Rectangle(Math.Clamp(box.X, 0, Math.Max(0, _virtual.Width - (int)labelSize.Width - 12)), Math.Max(0, box.Y - (int)labelSize.Height - 8), (int)labelSize.Width + 12, (int)labelSize.Height + 6);
-        using var labelBack = new SolidBrush(AppTheme.Current.Card);
         using var labelText = new SolidBrush(AppTheme.Current.Text);
-        using var labelPath = FluentDrawing.Rounded(label, 6 * Ui);
-        g.FillPath(labelBack, labelPath);
+        FluentDrawing.Surface(g, label, 6 * Ui, AppTheme.Current.Card);
         g.DrawString(info, _badgeFont, labelText, label.X + 6, label.Y + 3);
         _lastMagnifierBounds = Rectangle.Inflate(Rectangle.Union(box, label), 3, 3);
     }
