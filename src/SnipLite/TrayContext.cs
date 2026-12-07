@@ -327,6 +327,8 @@ internal sealed class TrayContext : ApplicationContext
             overlay.FormClosed += (_, _) =>
             {
                 if (ReferenceEquals(_overlay, overlay)) _overlay = null;
+                // Done runs before Close for annotate sessions; only restore here
+                // if the editor was disposed without FinishPinAnnotation.
                 if (_annotatingPin is { IsDisposed: false } lingering)
                 {
                     _annotatingPin = null;
@@ -363,14 +365,17 @@ internal sealed class TrayContext : ApplicationContext
         var transferred = false;
         try
         {
+            // Always write back to the pin being edited — never PinImage() a second window.
             pin.ReplaceImage(result.Image);
             transferred = true;
             pin.Show();
-            if (result.Action == CaptureAction.Copy ||
-                result.Action is null or CaptureAction.None && _settings.CopyAfterCapture)
+            // Only copy when the user asked to copy; auto-copy would make the next F3
+            // paste another pin and leave two on screen.
+            if (result.Action == CaptureAction.Copy)
             {
                 using var copy = new Bitmap(pin.Image);
                 Services.CopyImage(copy, _settings.CaptureBitmapClipboard, _settings);
+                _lastPasteSequence = GetClipboardSequenceNumber();
                 Toast.Show(Localization.LanguageService.Format("已复制  {0} × {1}", pin.Image.Width, pin.Image.Height));
             }
             else if (result.Action == CaptureAction.QuickSave)

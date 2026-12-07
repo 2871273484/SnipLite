@@ -149,12 +149,11 @@ internal sealed partial class CaptureForm
     private void Finish(CaptureResult result)
     {
         if (!result.KeepOpen && CloseRecordingPanel(() => Finish(result))) return;
-        if (!result.KeepOpen)
-        {
-            _finished = true;
-            Close();
-        }
+        // Raise Done before Close so handlers (e.g. pin annotate) still own their
+        // context; FormClosed must not race ahead and create a second pin.
+        if (!result.KeepOpen) _finished = true;
         Done?.Invoke(result);
+        if (!result.KeepOpen && !IsDisposed) Close();
     }
 
     private void Cancel()
@@ -163,7 +162,7 @@ internal sealed partial class CaptureForm
 
         CommitText();
         _finished = true;
-        Close();
         Done?.Invoke(null);
+        if (!IsDisposed) Close();
     }
 }
