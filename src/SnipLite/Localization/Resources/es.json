@@ -486,5 +486,9 @@
   "ui.a02cf130eddd": "¿Desinstalar {0} al reiniciar? Se conservan los ajustes y los datos.",
   "ui.82c1acf3dc25": "Reinicio pendiente",
   "ui.0e5ddb3cdfae": "Vista previa de la barra de captura",
-  "ui.ef2b0ad66ac0": "Todos los botones de captura están ocultos"
+  "ui.ef2b0ad66ac0": "Todos los botones de captura están ocultos",
+  "ui.9875b1f82509": "Anotar",
+  "ui.908260a9b0af": "Termine primero la captura actual",
+  "ui.e2c8e66eb8cd": "La imagen fijada está fuera de la pantalla",
+  "ui.e10a43d17552": "No se pudo anotar: "
 }

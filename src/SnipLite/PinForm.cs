@@ -14,8 +14,9 @@ internal sealed class PinForm : Form
     private static readonly List<HistoryEntry> History = new();
     private HistoryEntry? _historyEntry;
     private static int _group = 1;
-    private readonly Bitmap _image;
+    private Bitmap _image;
     private readonly AppSettings _settings;
+    internal static Action<PinForm>? AnnotateRequested;
     private Font? _interfaceFont;
     private bool _resourcesReleased;
     private CancellationTokenSource? _ocrCancellation;
@@ -52,6 +53,7 @@ internal sealed class PinForm : Form
     private int _shadowColor;
     private int _shadowDpi;
     public Bitmap Image => _image;
+    public Point ScreenCenter => new(_location.X + _windowSize.Width / 2, _location.Y + _windowSize.Height / 2);
     public static bool AnyVisible => Open.Any(form => form.Visible);
     public static int OpenCount => Open.Count;
     public static int RecoverableCount => History.Count(entry => !Open.Any(pin => pin._historyEntry == entry));
@@ -529,11 +531,29 @@ internal sealed class PinForm : Form
         if (string.IsNullOrEmpty(text)) { Toast.Show(UiText.T("没有检测到二维码 / 条码")); return; }
         using var dialog = new RecognitionResultForm(text); dialog.ShowDialog(this);
     }
+    internal void ReplaceImage(Bitmap image)
+    {
+        if (ReferenceEquals(_image, image)) return;
+        var previous = _image;
+        _image = image;
+        previous.Dispose();
+        _ocrCancellation?.Cancel();
+        _ocrCancellation = null;
+        _ocrDocument = null;
+        _textAnchor = _textEnd = -1;
+        _selectingText = false;
+        _thumbnail = false;
+        _scale = 1;
+        ApplyLayout();
+        _ = RecognizeText(copyAll: false);
+    }
+
     private ContextMenuStrip BuildMenu()
     {
         var menu = SnipMenu.Create(_settings.CreateInterfaceFont());
         ToolStripMenuItem Item(string text, Action action, string key = "") => SnipMenu.Item(text, action, _settings.PinMenuShortcuts ? key : "");
         menu.Items.Add(Item("复制图像", Copy, "Ctrl+C")); menu.Items.Add(Item("另存为…", SaveAs, "Ctrl+S"));
+        menu.Items.Add(Item("标注", () => AnnotateRequested?.Invoke(this)));
         menu.Items.Add(Item("识别文字", () => _ = RecognizeText())); menu.Items.Add(Item("识别二维码", ScanQr));
         menu.Items.Add(new ToolStripSeparator()); menu.Items.Add(Item("原始大小", Reset, "Ctrl+0"));
         menu.Items.Add(Item("快速缩略图", ToggleThumbnail)); menu.Items.Add(Item("鼠标穿透开关", ToggleMouseThrough));

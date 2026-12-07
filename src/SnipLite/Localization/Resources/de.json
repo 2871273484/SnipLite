@@ -486,5 +486,9 @@
   "ui.a02cf130eddd": "{0} nach dem Neustart deinstallieren? Einstellungen und Daten bleiben erhalten.",
   "ui.82c1acf3dc25": "Neustart ausstehend",
   "ui.0e5ddb3cdfae": "Vorschau der Screenshot-Symbolleiste",
-  "ui.ef2b0ad66ac0": "Alle Screenshot-Schaltflächen sind ausgeblendet"
+  "ui.ef2b0ad66ac0": "Alle Screenshot-Schaltflächen sind ausgeblendet",
+  "ui.9875b1f82509": "Annotieren",
+  "ui.908260a9b0af": "Beenden Sie zuerst die aktuelle Aufnahme",
+  "ui.e2c8e66eb8cd": "Das angeheftete Bild liegt außerhalb des Bildschirms",
+  "ui.e10a43d17552": "Annotieren fehlgeschlagen: "
 }

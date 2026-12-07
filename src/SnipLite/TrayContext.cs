@@ -21,6 +21,7 @@ internal sealed class TrayContext : ApplicationContext
     private string _hotkeySignature = "";
     private string _menuSignature = "";
     private uint? _lastPasteSequence;
+    private PinForm? _annotatingPin;
 
     public TrayContext(bool captureOnStart = false, int openPreferencesTab = -1, bool openMenu = false, bool scrollCapture = false)
     {
@@ -38,6 +39,7 @@ internal sealed class TrayContext : ApplicationContext
         _plugins.DiscoverInstalled();
         _plugins.Changed += PluginsChanged;
         AppTheme.Changed += RefreshTheme;
+        PinForm.AnnotateRequested = AnnotatePin;
         _tray.DoubleClick += (_, _) => StartCapture(CaptureMode.Snip);
         ApplySettings();
         _languageMonitor = new Localization.LanguageMonitor(ApplySettings);
@@ -271,6 +273,124 @@ internal sealed class TrayContext : ApplicationContext
         var pin = new PinForm(image, point, _settings.PinOpacityPercent, _settings);
         if (stagger) pin.ShowBesideExisting(); else pin.Show();
     }
+
+    private void AnnotatePin(PinForm pin)
+    {
+        if (_exiting || pin.IsDisposed || _annotatingPin is not null) return;
+        if (_overlay is { IsDisposed: false, Visible: true })
+        {
+            Toast.Show(UiText.T("请先结束当前截图"));
+            return;
+        }
+
+        var source = new Bitmap(pin.Image);
+        var center = pin.ScreenCenter;
+        var editBounds = new Rectangle(
+            center.X - source.Width / 2,
+            center.Y - source.Height / 2,
+            source.Width,
+            source.Height);
+        editBounds = Rectangle.Intersect(editBounds, SystemInformation.VirtualScreen);
+        if (editBounds.Width < 1 || editBounds.Height < 1)
+        {
+            source.Dispose();
+            Toast.Error(UiText.T("贴图不在屏幕范围内"));
+            return;
+        }
+
+        _annotatingPin = pin;
+        pin.Hide();
+        try
+        {
+            var virtualScreen = SystemInformation.VirtualScreen;
+            var background = ScreenCapture.Capture(virtualScreen, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var graphics = Graphics.FromImage(background))
+            {
+                var local = editBounds;
+                local.Offset(-virtualScreen.X, -virtualScreen.Y);
+                graphics.DrawImage(source, local);
+            }
+            source.Dispose();
+            source = null!;
+
+            var overlay = new CaptureForm(virtualScreen, CaptureMode.Snip, _settings, preset: editBounds, showFrozenCursor: false, background: background)
+            {
+                // Keep drawing / 涂抹 tools; hide pin so this session only updates the current pin.
+                ExtraHiddenButtons = new HashSet<string>(StringComparer.Ordinal) { "pin" }
+            };
+            _overlay = overlay;
+            overlay.Done += result =>
+            {
+                if (ReferenceEquals(_overlay, overlay)) _overlay = null;
+                FinishPinAnnotation(result);
+            };
+            overlay.FormClosed += (_, _) =>
+            {
+                if (ReferenceEquals(_overlay, overlay)) _overlay = null;
+                if (_annotatingPin is { IsDisposed: false } lingering)
+                {
+                    _annotatingPin = null;
+                    lingering.Show();
+                }
+            };
+            _pluginHost.ShowScreenshot(overlay);
+        }
+        catch (Exception ex)
+        {
+            source?.Dispose();
+            _annotatingPin = null;
+            if (!pin.IsDisposed) pin.Show();
+            Program.Report(ex);
+        }
+    }
+
+    private void FinishPinAnnotation(CaptureResult? result)
+    {
+        var pin = _annotatingPin;
+        _annotatingPin = null;
+        if (pin is null || pin.IsDisposed)
+        {
+            if (result is not null) HandleResult(result, forceCopy: false);
+            return;
+        }
+
+        if (result is null)
+        {
+            pin.Show();
+            return;
+        }
+
+        var transferred = false;
+        try
+        {
+            pin.ReplaceImage(result.Image);
+            transferred = true;
+            pin.Show();
+            if (result.Action == CaptureAction.Copy ||
+                result.Action is null or CaptureAction.None && _settings.CopyAfterCapture)
+            {
+                using var copy = new Bitmap(pin.Image);
+                Services.CopyImage(copy, _settings.CaptureBitmapClipboard, _settings);
+                Toast.Show(Localization.LanguageService.Format("已复制  {0} × {1}", pin.Image.Width, pin.Image.Height));
+            }
+            else if (result.Action == CaptureAction.QuickSave)
+            {
+                var path = Services.SaveCaptureFile(pin.Image, _settings, _settings.QuickSaveDirectory);
+                if (_settings.QuickSaveToast) Toast.Show(UiText.T("已保存：") + Path.GetFileName(path));
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("贴图标注失败", ex);
+            Toast.Error(UiText.T("贴图标注失败：") + ex.Message);
+            if (!pin.IsDisposed) pin.Show();
+        }
+        finally
+        {
+            if (!transferred) result.Image.Dispose();
+        }
+    }
+
     private void PasteFromClipboard()
     {
         if (TryPinActiveCapture(_overlay)) return;

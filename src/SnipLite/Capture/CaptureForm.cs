@@ -95,11 +95,13 @@ internal sealed partial class CaptureForm : Form
     internal event Func<string, Task>? ScreenshotPluginRequested;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal IReadOnlySet<string> ScreenshotPluginIds { get; init; } = new HashSet<string>();
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal IReadOnlySet<string> ExtraHiddenButtons { get; init; } = new HashSet<string>();
     internal Func<bool>? IsCompanionWindowActive;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public IReadOnlyList<(string Id, string Title, Image? Icon)> PluginButtons { get; set; } = Array.Empty<(string, string, Image?)>();
 
-    public CaptureForm(Rectangle virtualScreen, CaptureMode mode, AppSettings settings, Rectangle? preset = null, bool showFrozenCursor = true)
+    public CaptureForm(Rectangle virtualScreen, CaptureMode mode, AppSettings settings, Rectangle? preset = null, bool showFrozenCursor = true, Bitmap? background = null)
     {
         _virtual = virtualScreen;
         _initialSizeViewport = LocalTarget(Screen.FromPoint(Win32.CursorPosition()).Bounds);
@@ -112,12 +114,20 @@ internal sealed partial class CaptureForm : Form
         _hexColor = settings.ColorHex;
         _magnifierZoom = settings.MagnifierZoom;
         _preset = preset;
-        if (settings.DetectWindows || settings.DetectElements) _targets = new DesktopTargets();
+        if (background is null && (settings.DetectWindows || settings.DetectElements)) _targets = new DesktopTargets();
 
-        var captureCursor = settings.CaptureCursor && !settings.DisableCursorCapture;
-        _screenshot = ScreenCapture.Capture(_virtual, PixelFormat.Format32bppPArgb,
-            includeCursor: captureCursor && showFrozenCursor);
-        if (captureCursor && !showFrozenCursor) _outputCursor = Win32.CaptureCursor();
+        if (background is not null)
+        {
+            // Caller transfers ownership. Used to annotate an existing pin without a fresh snip.
+            _screenshot = background;
+        }
+        else
+        {
+            var captureCursor = settings.CaptureCursor && !settings.DisableCursorCapture;
+            _screenshot = ScreenCapture.Capture(_virtual, PixelFormat.Format32bppPArgb,
+                includeCursor: captureCursor && showFrozenCursor);
+            if (captureCursor && !showFrozenCursor) _outputCursor = Win32.CaptureCursor();
+        }
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -295,7 +305,9 @@ internal sealed partial class CaptureForm : Form
                 _bar.CanUndo = _undo.Count > 0;
                 _bar.CanRedo = _redo.Count > 0;
                 _bar.AttachedPanelHeight = _pluginPanel is { IsDisposed: false } panel ? panel.Height : TranslationVisible ? _translationPanel!.Height : 0;
-                _bar.HiddenButtons = _settings.HiddenToolbarButtons;
+                _bar.HiddenButtons = ExtraHiddenButtons.Count == 0
+                    ? _settings.HiddenToolbarButtons
+                    : _settings.HiddenToolbarButtons.Concat(ExtraHiddenButtons).ToHashSet(StringComparer.Ordinal);
                 _bar.ButtonOrder = _settings.ToolbarButtonOrder;
                 _bar.PluginButtons = PluginButtons;
                 _bar.Layout(_selection, _virtual.Size);

@@ -486,5 +486,9 @@
   "ui.a02cf130eddd": "Désinstaller {0} au redémarrage ? Les paramètres et les données sont conservés.",
   "ui.82c1acf3dc25": "Redémarrage requis",
   "ui.0e5ddb3cdfae": "Aperçu de la barre de capture",
-  "ui.ef2b0ad66ac0": "Tous les boutons de capture sont masqués"
+  "ui.ef2b0ad66ac0": "Tous les boutons de capture sont masqués",
+  "ui.9875b1f82509": "Annoter",
+  "ui.908260a9b0af": "Terminez d’abord la capture en cours",
+  "ui.e2c8e66eb8cd": "L’image épinglée est hors de l’écran",
+  "ui.e10a43d17552": "Échec de l’annotation : "
 }

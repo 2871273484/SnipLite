@@ -486,5 +486,9 @@
   "ui.a02cf130eddd": "Uninstall {0} after restarting? Settings and data are kept.",
   "ui.82c1acf3dc25": "Pending restart",
   "ui.0e5ddb3cdfae": "Capture toolbar preview",
-  "ui.ef2b0ad66ac0": "All capture buttons are hidden"
+  "ui.ef2b0ad66ac0": "All capture buttons are hidden",
+  "ui.9875b1f82509": "Annotate",
+  "ui.908260a9b0af": "Finish the current capture first",
+  "ui.e2c8e66eb8cd": "The pin is outside the screen",
+  "ui.e10a43d17552": "Could not annotate pin: "
 }
